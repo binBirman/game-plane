@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eu
+# Only these game images can be launched. No option, unit or UID is caller-controlled.
+[[ $# == 1 ]]
+case "$1" in
+    /usr/local/bin/tictactoe|/usr/local/bin/take_your_position) ;;
+    *) [[ "$1" =~ ^/var/lib/gameplane-games/[0-9a-f]{32}$ ]] || exit 1 ;;
+esac
+[[ -f "$1" && ! -L "$1" && -x "$1" ]]
+exec /usr/bin/systemd-run --quiet --wait --collect --pipe --service-type=exec \
+    -p DynamicUser=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
+    -p PrivateTmp=yes -p ProtectHome=yes -p PrivateDevices=yes \
+    -p 'InaccessiblePaths=-/var/lib/lobby -/etc/lobby -/var/log/lobby' \
+    -p RestrictAddressFamilies=AF_INET -p IPAddressDeny=any -p IPAddressAllow=localhost \
+    -p MemoryMax=256M -p TasksMax=64 -p CPUQuota=100% \
+    -- "$1"

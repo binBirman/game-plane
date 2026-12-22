@@ -192,7 +192,7 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
     let logic = Arc::new(Mutex::new(L::new(&init.players, &config)));
     let registry: ConnRegistry = Arc::new(Mutex::new(HashMap::new()));
     let sessions = Arc::new(Mutex::new(Tickets::default()));
-    let members: Vec<_> = init.players.iter().map(|p| p.uid).collect();
+    let members: Vec<_> = init.players.iter().filter(|p|!p.bot).map(|p| p.uid).collect();
 
     let app = Router::new()
         .route("/ws", get(ws_handler::<L>))
@@ -544,7 +544,7 @@ async fn publish<L: GameLogic>(game: &L, registry: &ConnRegistry, finished: bool
     // A stalled client must not hold up the rest of the table indefinitely.
     let _ = tokio::time::timeout(Duration::from_secs(2), futures_util::future::join_all(sends)).await;
     if finished {
-        let result = serde_json::json!({ "online": online });
+        let result = serde_json::json!({ "online": online, "summary": game.result() });
         println!("{{\"event\":\"finished\",\"result\":{result}}}");
     }
 }

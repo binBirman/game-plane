@@ -1,4 +1,6 @@
-# game-plane / Lobby Server
+# Game Plane
+
+[版本命名规范](docs/版本命名规范.md) · [游戏导入规范](docs/游戏导入规范.md)
 
 一个轻量级多人游戏大厅服务器。Lobby 管理认证、房间与游戏进程生命周期；Game 进程（独立的 Rust 二进制）实现游戏规则、状态同步、断线重连。Lobby 与 Game 之间通过 stdin/stdout 行协议通信；客户端只连 Lobby 的单一公网端口，WS 帧由 Lobby 透明反代到 Game。
 
@@ -274,9 +276,9 @@ docker run -d --name lobby \
 
 ```bash
 mkdir -p /opt/lobby /var/lib/lobby /var/log/lobby /etc/lobby
-cp dist/gameplane-0.6.0/{lobby,tictactoe} /usr/local/bin/
-cp dist/gameplane-0.6.0/games.toml /etc/lobby/
-cp dist/gameplane-0.6.0/lobby.env.example /etc/lobby/lobby.env
+cp dist/gameplane-0.7.0/{lobby,tictactoe} /usr/local/bin/
+cp dist/gameplane-0.7.0/games.toml /etc/lobby/
+cp dist/gameplane-0.7.0/lobby.env.example /etc/lobby/lobby.env
 # 编辑 /etc/lobby/lobby.env 把 LOBBY_PUBLIC_HOST 改成对外域名
 nohup /usr/local/bin/lobby &
 ```
@@ -294,7 +296,7 @@ sudo systemctl status lobby
 
 ```bash
 sudo apt install nginx certbot python3-certbot-nginx
-sudo cp dist/gameplane-0.6.0/nginx.conf.example /etc/nginx/sites-available/lobby
+sudo cp dist/gameplane-0.7.0/nginx.conf.example /etc/nginx/sites-available/lobby
 sudo ln -s /etc/nginx/sites-available/lobby /etc/nginx/sites-enabled/lobby
 # 编辑 server_name lobby.example.com
 sudo nginx -t && sudo systemctl reload nginx

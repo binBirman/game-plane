@@ -7,7 +7,7 @@ import socket
 import sys
 
 
-def handshake(host: str, port: int, path: str):
+def handshake(host: str, port: int, path: str, headers=""):
     """Perform RFC 6455 client handshake. Returns (sock, key)."""
     sock = socket.create_connection((host, port), timeout=5)
     key = base64.b64encode(os.urandom(16)).decode()
@@ -17,6 +17,7 @@ def handshake(host: str, port: int, path: str):
         f"Upgrade: websocket\r\n"
         f"Connection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\n"
+        f"{headers}"
         f"Sec-WebSocket-Version: 13\r\n\r\n"
     )
     sock.sendall(req.encode())

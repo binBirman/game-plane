@@ -18,6 +18,7 @@ pub fn build(state: SharedState) -> Router {
         .route("/api/games", get(room::games))
         .route("/api/rooms", get(room::list).post(room::create))
         .route("/api/rooms/:room_id", get(room::get))
+        .route("/api/rooms/:room_id/bots", post(room::bot))
         .route("/api/rooms/:room_id/join", post(room::join))
         .route("/api/rooms/:room_id/leave", post(room::leave))
         .route("/api/rooms/:room_id/start", post(room::start))

@@ -49,8 +49,7 @@ pub(super) async fn overview(State(s): State<SharedState>) -> Reply {
     let failed=rows(db,"SELECT json_object('id',instance_id,'room',room_id,'time',end_time)
         FROM game_instances WHERE status='abnormal' AND end_time>=datetime('now','-1 day') ORDER BY instance_id DESC").await?;
     let logs=rows(db,"SELECT json_object('at',at,'ip',ip,'action',action,'target',target) FROM admin_log ORDER BY id DESC LIMIT 100").await?;
-    let disabled = disabled(db).await?;
-    let games:Vec<_>=s.games.list_enabled().iter().map(|g|json!({"game":g.r#type,"name":g.name,"min":g.min_players,"max":g.max_players,"enabled":!disabled.contains(&g.r#type)})).collect();
+    let games=packages::catalog(db,true).await?;
     Ok(Json(
         json!({"users":users,"requests":requests,"rooms":rooms,"instances":instances,
         "games":games,"logs":logs,"failed":failed,"mode":s.admin.mode,"metrics":metrics(),
@@ -125,7 +124,7 @@ pub(super) async fn action(
             }
         }
         "enable" | "disable" => {
-            if s.games.get(&p.game).is_none() {
+            if packages::lookup(db,&p.game,None).await.is_err() {
                 return Err(invalid());
             }
             let sql = if p.action == "disable" {

@@ -51,6 +51,11 @@ impl GameLogic for TakeYourPosition {
     }
 
 
+    fn result(&self) -> Value {
+        let scores: Vec<_> = self.state.players.iter().map(|p| (p.uid,p.score)).collect();
+        json!({"scores":scores,"events":self.pending_events})
+    }
+
     fn is_over(&self) -> bool {
         self.state.phase == Phase::End
     }

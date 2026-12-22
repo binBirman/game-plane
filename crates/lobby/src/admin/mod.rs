@@ -1,5 +1,7 @@
 mod accounts;
 mod dashboard;
+pub(crate) mod packages;
+mod trial;
 use crate::{
     auth::{extractor::CurrentUser, password, session},
     http::error::ApiError as Error,
@@ -29,6 +31,8 @@ type Reply = Result<Json<Value>, Error>;
 const INITIAL: &str = "admin-initial-password";
 pub struct Admin {
     mode: String,
+    package_limit: RateLimiter,
+    trial: tokio::sync::Mutex<Option<trial::Trial>>,
     login: RateLimiter,
     reset: RateLimiter,
     pub connections: AtomicUsize,
@@ -86,6 +90,8 @@ pub async fn initialize(db: &SqlitePool, reset: bool) -> anyhow::Result<Arc<Admi
     }
     Ok(Arc::new(Admin {
         mode,
+        trial: Default::default(),
+        package_limit: RateLimiter::new(Duration::from_secs(60), 16),
         login: RateLimiter::new(Duration::from_secs(60), 8),
         reset: RateLimiter::new(Duration::from_secs(60), 12),
         connections: AtomicUsize::new(0),
@@ -102,11 +108,21 @@ pub fn routes(state: SharedState) -> Router<SharedState> {
         .route("/api/admin/logout", post(logout))
         .route("/api/admin/password", post(change))
         .route("/api/admin/overview", get(dashboard::overview))
+        .route("/api/admin/trial", get(trial::open))
         .route("/api/admin/action", post(dashboard::action))
+        .route(
+            "/api/admin/packages",
+            post(packages::manage).layer(axum::extract::DefaultBodyLimit::max(34 * 1024 * 1024)),
+        )
         .route_layer(middleware::from_fn_with_state(state, guard))
         .route("/api/password/requests", post(accounts::request))
         .route("/api/password/confirm", post(accounts::confirm))
         .route("/api/account/password", post(accounts::change))
+        .route(
+            "/api/account/profile",
+            get(accounts::profile).post(accounts::update),
+        )
+        .route("/api/rooms/:room_id/package", get(packages::room_package))
 }
 
 fn header<'a>(h: &'a HeaderMap, k: &str) -> &'a str {

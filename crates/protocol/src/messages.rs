@@ -3,15 +3,28 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerInit {
     pub uid: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum GameCommand {
     Start,
-    Stop { reason: String },
-    Grant { uid: i64, ticket: String, expires_at: i64, session_until: i64, binding: String },
-    Revoke { uid: i64, binding: Option<String> },
+    Stop {
+        reason: String,
+    },
+    Grant {
+        uid: i64,
+        ticket: String,
+        expires_at: i64,
+        session_until: i64,
+        binding: String,
+    },
+    Revoke {
+        uid: i64,
+        binding: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

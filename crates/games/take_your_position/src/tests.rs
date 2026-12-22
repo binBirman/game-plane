@@ -10,7 +10,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn make(preset: &str) -> TakeYourPosition {
-    let players: Vec<_> = (1..=5).map(|uid| protocol::PlayerInit { uid }).collect();
+    let players: Vec<_> = (1..=5).map(|uid| protocol::PlayerInit { uid, bot:false }).collect();
     let mut game = TakeYourPosition::new(
         &players,
         &TakeYourPositionConfig {

@@ -3,37 +3,24 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>GamePlane · 游戏大厅</title>
+    <title>Game Plane · 游戏大厅</title>
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <header id="topbar" class="hidden">
-        <div class="brand">◈ GamePlane</div>
+        <div class="brand">Game Plane</div>
         <nav>
-            <a href="#lobby" data-nav="lobby">房间</a>
-            <a href="#" id="game-rules">游戏规则</a>
+            <a href="#lobby" data-nav="lobby">大厅</a>
+            <a href="#friends" data-nav="friends">好友</a>
+            <a href="#profile" data-nav="profile">个人中心</a>
             <span id="user-info"></span>
-            <a href="#" id="change-password">改密</a>
             <a href="#" id="logout">退出</a>
         </nav>
     </header>
     <main id="app"></main>
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- Game-over modal: shown when game reaches phase=finished. -->
-    <div id="game-over-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="game-over-title">
-        <div class="modal">
-            <h2 id="game-over-title">游戏结束</h2>
-            <p id="game-over-detail"></p>
-            <div id="game-over-final" class="final-board"></div>
-            <div class="modal-actions">
-                <button id="game-over-again" class="hidden">再来一局</button>
-                <button class="primary" id="game-over-back">返回房间</button>
-            </div>
-        </div>
-    </div>
 
-    <script src="/card-render.js"></script>
     <script src="/app.js"></script>
 </body>
 </html>

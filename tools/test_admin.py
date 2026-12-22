@@ -1,5 +1,7 @@
 """Isolated admin and player account checks. Run after cargo build --workspace."""
 import json
+import sqlite3
+from ws_client import handshake,send_text,recv_text
 import os
 import secrets
 import subprocess
@@ -123,11 +125,40 @@ def run(tmp, mode):
         api("rooms", status=401, token=token)
         token = api("login", a)["token"]
         second = api("login", b)["token"]
+        assert api("account/profile", token=token)["history"] == []
+        api("account/profile", dict(nickname="测试昵称"),token=token)
+        assert api("account/profile", token=token)["nickname"] == "测试昵称"
+        package=dict(id="tictactoe",version="1.0.0",password=new)
+        api("admin/packages",dict(package,action="edit",name="井字棋测试版",rules="## 规则"))
+        assert api("games")["games"][0]["name"]=="井字棋测试版"
+        trial=api("admin/packages",dict(package,action="test"))
+        assert "renderBoard" in trial["html"]
+        with handshake("127.0.0.1",port,"/api/admin/trial",f"Origin: {base}\r\nCookie: {cookie}\r\n") as ws:
+            send_text(ws,trial["trial"])
+            states={}
+            while len(states)<2:
+                event=json.loads(recv_text(ws))
+                if event["data"]["type"]=="snapshot":
+                    states[event["uid"]]=event["data"]["state"]
+            send_text(ws,json.dumps({"uid":1,"data":{"action":"move","cell":0}}))
+            assert json.loads(recv_text(ws))["data"]["state"]["board"][0]==1
         api("admin/action", dict(action="disable", game="tictactoe"))
         assert not api("games")["games"]
         api("rooms", dict(game_type="tictactoe"), 400, token)
         api("admin/action", dict(action="enable", game="tictactoe"))
         room = api("rooms", dict(game_type="tictactoe"), 201, token)["room_id"]
+        assert not api(f"rooms/{room}/package",token=second)["html"]
+        api("admin/packages",dict(package,action="delete"),400)
+        # A second release fixture without any dependency on administrator/root permissions.
+        with sqlite3.connect(Path(tmp,"test.db")) as conn:
+            conn.execute("""INSERT INTO packages(id,version,meta,binary,client,builtin,active,tested)
+                SELECT id,'1.1.0',json_set(meta,'$.version','1.1.0'),binary,client,1,0,1 FROM packages WHERE id='tictactoe'""")
+        conn.close()
+        api("admin/packages",dict(package,version="1.1.0",action="publish"))
+        assert api("games")["games"][0]["version"]=="1.1.0"
+        assert api(f"rooms/{room}/package",token=token)["game"]["version"]=="1.0.0"
+        api("admin/packages",dict(package,action="publish"))
+        assert api("games")["games"][0]["version"]=="1.0.0"
         api(f"rooms/{room}/join", {}, token=second)
         for operation in ("stop", "destroy"):
             instance = api(f"rooms/{room}/start", {}, token=token)["instance_id"]
@@ -139,6 +170,8 @@ def run(tmp, mode):
             action(operation, instance if operation == "stop" else room)
             assert not overview()["instances"]
         assert not overview()["rooms"]
+        api("admin/packages",dict(package,action="delete"))
+        assert not api("games")["games"]
         api("admin/logout", {})
         api("admin/overview", status=401)
     finally:

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::auth::extractor::CurrentUser;
-use crate::games::registry::public_view;
+use crate::admin::packages;
 use crate::http::error::ApiError;
 use crate::state::SharedState;
 
@@ -33,6 +33,7 @@ pub struct PlayerInfo {
     pub uid: i64,
     pub nickname: String,
     pub seat: i32,
+    pub bot: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,10 +76,8 @@ pub async fn create(
 
     async move {
         crate::admin::check_game(&state.db, &req.game_type).await?;
-        let entry = state
-            .games
-            .get(&req.game_type)
-            .ok_or_else(|| ApiError::GameTypeUnsupported(req.game_type.clone()))?;
+        let (entry,meta)=packages::lookup(&state.db,&req.game_type,None).await?;
+        let config=packages::settings(&meta,req.config.clone())?;
 
         if let Some(v) = &req.variant {
             if !entry.variants.is_empty() && !entry.variants.iter().any(|x| x == v) {
@@ -89,12 +88,9 @@ pub async fn create(
             }
         }
 
-        let config_str = match &req.config {
-            Some(v) => Some(serde_json::to_string(v).map_err(|e| ApiError::Internal(e.into()))?),
-            None => None,
-        };
+        let config_str = config.to_string();
 
-        let timer_preset = req.timer_preset.clone().unwrap_or_else(|| "30+60".to_string());
+        let timer_preset = req.timer_preset.clone().or_else(||config["timer_preset"].as_str().map(str::to_owned)).unwrap_or_else(|| "30+60".to_string());
         if !validate_timer_preset(&timer_preset) {
             return Err(ApiError::InvalidParams(format!(
                 "timer_preset must be unlimited or A+B with A > 0 (got '{timer_preset}')"
@@ -115,6 +111,9 @@ pub async fn create(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
         let room_id = row.0;
+        let pin=sqlx::query("INSERT INTO room_versions SELECT ?,id,version FROM packages WHERE id=? AND version=? AND active=1 AND deleted=0 AND id NOT IN(SELECT game FROM disabled_games)")
+            .bind(room_id).bind(&req.game_type).bind(meta["version"].as_str()).execute(&mut *tx).await?;
+        if pin.rows_affected()!=1{return Err(ApiError::GameTypeUnsupported(req.game_type.clone()))}
 
         sqlx::query("INSERT INTO room_players (room_id, uid, seat) VALUES (?, ?, 0)")
             .bind(room_id)
@@ -159,15 +158,13 @@ pub async fn get(
             .bind(room_id)
             .execute(&db)
             .await;
-        let entry = state.games.get(&game_type);
+        let entry = packages::lookup(&state.db,&game_type,Some(room_id)).await?.0;
         let timer_preset_opt: Option<String> =
             if game_type == "take_your_position" { Some(timer_preset) } else { None };
-        let (min_players, max_players) = entry
-            .map(|e| (Some(e.min_players), Some(e.max_players)))
-            .unwrap_or((None, None));
+        let (min_players, max_players) = (Some(entry.min_players),Some(entry.max_players));
 
         let players: Vec<(i64, String, i32)> = sqlx::query_as(
-            "SELECT u.id, u.nickname, rp.seat FROM room_players rp JOIN users u ON u.id = rp.uid WHERE rp.room_id = ? ORDER BY rp.seat",
+            "SELECT uid,nickname,seat FROM occupied_seats WHERE room_id=? ORDER BY seat",
         )
         .bind(room_id)
         .fetch_all(&db)
@@ -190,7 +187,7 @@ pub async fn get(
             host_uid,
             status,
             variant,
-            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat }).collect(),
+            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat, bot:uid<0 }).collect(),
             current_instance_id,
             min_players,
             max_players,
@@ -224,9 +221,10 @@ pub async fn join(
             return Err(ApiError::RoomNotWaiting);
         }
 
-        let max_p = state.games.get(&game_type).map(|e| e.max_players).unwrap_or(2);
+        let pinned=packages::lookup(&state.db,&game_type,Some(room_id)).await?.0;
+        let max_p=pinned.max_players;
 
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM room_players WHERE room_id = ?")
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM occupied_seats WHERE room_id = ?")
             .bind(room_id)
             .fetch_one(&mut *tx)
             .await
@@ -247,7 +245,7 @@ pub async fn join(
 
         // seat = next free index in [0..max_p)
         let taken: Vec<(i32,)> = sqlx::query_as(
-            "SELECT seat FROM room_players WHERE room_id = ? ORDER BY seat",
+            "SELECT seat FROM occupied_seats WHERE room_id = ? ORDER BY seat",
         )
         .bind(room_id)
         .fetch_all(&mut *tx)
@@ -267,7 +265,7 @@ pub async fn join(
         tx.commit().await.map_err(|e| ApiError::Internal(e.into()))?;
 
         let players: Vec<(i64, String, i32)> = sqlx::query_as(
-            "SELECT u.id, u.nickname, rp.seat FROM room_players rp JOIN users u ON u.id = rp.uid WHERE rp.room_id = ? ORDER BY rp.seat",
+            "SELECT uid,nickname,seat FROM occupied_seats WHERE room_id=? ORDER BY seat",
         )
         .bind(room_id)
         .fetch_all(&state.db)
@@ -282,10 +280,10 @@ pub async fn join(
             host_uid,
             status,
             variant,
-            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat }).collect(),
+            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat, bot:uid<0 }).collect(),
             current_instance_id: None,
-            min_players: Some(2),
-            max_players: Some(2),
+            min_players: Some(pinned.min_players),
+            max_players: Some(max_p),
             timer_preset: timer_preset_opt,
         }))
     }
@@ -408,10 +406,7 @@ pub async fn start(
             return Err(ApiError::RoomNotWaiting);
         }
 
-        let entry = state
-            .games
-            .get(&game_type)
-            .ok_or_else(|| ApiError::GameTypeUnsupported(game_type.clone()))?;
+        let (entry,_)=packages::lookup(&state.db,&game_type,Some(room_id)).await?;
 
         crate::admin::check_game(&state.db, &game_type).await?;
         // Fail fast with a clear 503 instead of letting `Command::spawn` blow
@@ -444,14 +439,13 @@ pub async fn start(
             }
         }
 
+        let mut tx=state.db.begin().await?;
         let rows: Vec<_> = sqlx::query_scalar::<_, i64>(
-            "SELECT uid FROM room_players WHERE room_id = ? ORDER BY uid",
+            "SELECT uid FROM occupied_seats WHERE room_id = ? ORDER BY seat",
         )
         .bind(room_id)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .into_iter().map(|uid| protocol::PlayerInit { uid }).collect();
+        .fetch_all(&mut *tx).await?
+        .into_iter().map(|uid| protocol::PlayerInit { uid,bot:uid<0 }).collect();
 
         if rows.len() < entry.min_players {
             return Err(ApiError::NotEnoughPlayers);
@@ -463,8 +457,9 @@ pub async fn start(
         // Mark Starting
         let claimed = sqlx::query("UPDATE rooms SET status='Starting' WHERE room_id=? AND host_uid=? AND status IN ('Waiting','Finished')")
             .bind(room_id).bind(user.uid)
-            .execute(&state.db).await?;
+            .execute(&mut *tx).await?;
         if claimed.rows_affected() != 1 { return Err(ApiError::RoomNotWaiting); }
+        tx.commit().await?;
 
         let mut init_config = config_str
             .as_deref()
@@ -473,7 +468,8 @@ pub async fn start(
         if !init_config.is_object() { init_config = serde_json::json!({}); }
         // Inject timer preset so the game process knows the per-round/global budget.
         // Stored in config.timer_preset and parsed by the game SDK.
-        if let serde_json::Value::Object(ref mut m) = init_config {
+        if game_type=="take_your_position" {
+            let m=init_config.as_object_mut().expect("normalized config");
             m.insert("timer_preset".to_string(), serde_json::Value::String(timer_preset.clone()));
         }
 
@@ -514,7 +510,7 @@ pub async fn list(
     _user: CurrentUser,
 ) -> Result<Json<ListResp>, ApiError> {
     let rows: Vec<(i64, String, i64, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT room_id, game_type, host_uid, status, variant, timer_preset FROM rooms WHERE status IN ('Waiting', 'Running') ORDER BY room_id DESC LIMIT 50",
+        "SELECT room_id, game_type, host_uid, status, variant, timer_preset FROM rooms WHERE status IN ('Waiting', 'Running') ORDER BY room_id DESC",
     )
     .fetch_all(&state.db)
     .await
@@ -523,25 +519,23 @@ pub async fn list(
     let mut rooms = Vec::with_capacity(rows.len());
     for (room_id, game_type, host_uid, status, variant, timer_preset) in rows {
         let players: Vec<(i64, String, i32)> = sqlx::query_as(
-            "SELECT u.id, u.nickname, rp.seat FROM room_players rp JOIN users u ON u.id = rp.uid WHERE rp.room_id = ? ORDER BY rp.seat",
+            "SELECT uid,nickname,seat FROM occupied_seats WHERE room_id=? ORDER BY seat",
         )
         .bind(room_id)
         .fetch_all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-        let entry = state.games.get(&game_type);
+        let entry = packages::lookup(&state.db,&game_type,Some(room_id)).await?.0;
         let timer_preset_opt: Option<String> =
             if game_type == "take_your_position" { Some(timer_preset) } else { None };
-        let (min_players, max_players) = entry
-            .map(|e| (Some(e.min_players), Some(e.max_players)))
-            .unwrap_or((None, None));
+        let (min_players, max_players) = (Some(entry.min_players),Some(entry.max_players));
         rooms.push(RoomInfo {
             room_id,
             game_type,
             host_uid,
             status,
             variant,
-            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat }).collect(),
+            players: players.into_iter().map(|(uid, nickname, seat)| PlayerInfo { uid, nickname, seat, bot:uid<0 }).collect(),
             current_instance_id: None,
             min_players,
             max_players,
@@ -558,7 +552,30 @@ pub struct GamesResp {
 }
 
 pub async fn games(State(state): State<SharedState>) -> Result<Json<GamesResp>, ApiError> {
-    let disabled = crate::admin::disabled(&state.db).await?;
-    let games = state.games.list_enabled().into_iter().filter(|g| !disabled.contains(&g.r#type)).map(public_view).collect();
+    let games=packages::catalog(&state.db,false).await?;
     Ok(Json(GamesResp { games }))
+}
+#[derive(Deserialize)]
+pub struct BotRequest { seat:i32, add:bool }
+pub async fn bot(State(s):State<SharedState>,Path(id):Path<i64>,user:CurrentUser,Json(p):Json<BotRequest>)->Result<Json<serde_json::Value>,ApiError>{
+    let mut tx=s.db.begin().await?;
+    let (host,status,limit,max):(i64,String,i32,i32)=sqlx::query_as(
+        "SELECT r.host_uid,r.status,COALESCE(json_extract(p.meta,'$.max_bots'),0),json_extract(p.meta,'$.max_players')
+         FROM rooms r JOIN room_versions v USING(room_id) JOIN packages p ON p.id=v.game AND p.version=v.version WHERE r.room_id=?")
+        .bind(id).fetch_optional(&mut *tx).await?.ok_or(ApiError::RoomNotFound)?;
+    if host!=user.uid{return Err(ApiError::NotHost)}
+    if !matches!(status.as_str(),"Waiting"|"Finished"){return Err(ApiError::RoomNotWaiting)}
+    let invalid=||ApiError::InvalidParams("机器人席位不可用".into());
+    if !(0..max).contains(&p.seat)||limit==0{return Err(invalid())}
+    let count=if p.add{
+        sqlx::query("INSERT INTO room_bots(room_id,seat) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM occupied_seats WHERE room_id=?1 AND seat=?2)
+         AND (SELECT count(*) FROM room_bots WHERE room_id=?1)<?3")
+         .bind(id).bind(p.seat).bind(limit).execute(&mut *tx).await?
+    }else{
+        sqlx::query("DELETE FROM room_bots WHERE room_id=? AND seat=?").bind(id).bind(p.seat).execute(&mut *tx).await?
+    };
+    if count.rows_affected()!=1{return Err(invalid())}
+    sqlx::query("UPDATE rooms SET last_active_at=datetime('now') WHERE room_id=?").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({"ok":true})))
 }

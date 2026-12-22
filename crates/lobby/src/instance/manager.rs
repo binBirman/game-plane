@@ -11,7 +11,7 @@ use crate::http::error::ApiError;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, Mutex};
 use tracing::{debug, info, warn};
 
@@ -174,7 +174,7 @@ impl InstanceManager {
         });
         let init_line = format!("{}\n", init_payload);
 
-        let mut child = Command::new(bin)
+        let mut child = crate::admin::packages::command(bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -225,10 +225,24 @@ impl InstanceManager {
 
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
 
+        let participants = serde_json::to_string(&players.iter().filter(|p|!p.bot).map(|p|p.uid).collect::<Vec<_>>())?;
         let db = self.db.clone();
         let instances = self.instances.clone();
         let child_for_reader = child_slot.clone();
         let stdin_tx_for_reader = stdin_tx.clone();
+        // Register before reading ready, even for a process that starts immediately.
+        let child_for_store = child_slot.clone();
+        self.instances.lock().await.insert(instance_id, ActiveInstance {
+            members: players.iter().filter(|p|!p.bot).map(|p| p.uid).collect(),
+            room_id,
+            port,
+            status: Status::Starting,
+            last_heartbeat: Instant::now(),
+            last_occupied: None,
+            stdin_tx,
+            child: child_for_store,
+        });
+
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = reader.next_line().await {
@@ -258,14 +272,20 @@ impl InstanceManager {
                             .bind(instance_id).execute(&db).await;
                     }
                     Ok(GameEvent::Finished { result }) => {
-                        info!(instance_id, ?result, "game finished");
+                        info!(instance_id, "game finished");
+                        if let Err(e)=sqlx::query("INSERT OR IGNORE INTO match_history(instance,room,game,title,version,members,summary)
+                            SELECT ?,rv.room_id,rv.game,json_extract(p.meta,'$.name'),rv.version,?,?
+                            FROM room_versions rv JOIN packages p ON p.id=rv.game AND p.version=rv.version WHERE rv.room_id=?")
+                            .bind(instance_id).bind(&participants).bind(result["summary"].to_string()).bind(room_id).execute(&db).await {
+                            tracing::error!(%e,"history insert failed");
+                        }
                         let room_id = h_room_id(&g, instance_id);
                         if let Some(h) = g.get_mut(&instance_id) {
                             h.status = Status::Finished;
                         }
                         let _ = sqlx::query("UPDATE game_instances SET status='finished', end_time=datetime('now') WHERE instance_id=?")
                             .bind(instance_id).execute(&db).await;
-                        let _ = sqlx::query("UPDATE rooms SET status='Finished' WHERE room_id=?")
+                        let _ = sqlx::query("UPDATE rooms SET status='Finished' WHERE room_id=? AND status!='Destroyed' ")
                             .bind(room_id).execute(&db).await;
                         // Drop players whose WS was still down when the game ended
                         // (their room membership expires automatically).
@@ -290,6 +310,15 @@ impl InstanceManager {
                                     tracing::info!(room_id, uid, "player auto-removed (offline at game end)");
                                 }
                             }
+                        }
+                        // A virtual seat cannot own a room or keep an empty one alive.
+                        if let Err(e)=sqlx::query("UPDATE rooms SET
+                            status=CASE WHEN EXISTS(SELECT 1 FROM room_players WHERE room_id=?1) THEN 'Finished' ELSE 'Destroyed' END,
+                            host_uid=COALESCE((SELECT uid FROM room_players WHERE room_id=?1 ORDER BY seat LIMIT 1),host_uid)
+                            WHERE room_id=?1 AND status='Finished' AND NOT EXISTS(
+                                SELECT 1 FROM room_players WHERE room_id=?1 AND uid=rooms.host_uid)")
+                            .bind(room_id).execute(&db).await {
+                            tracing::error!(%e,"failed to update room owner at game end");
                         }
                         // Reap child + drop instance record.
                         drop(g);
@@ -339,18 +368,6 @@ impl InstanceManager {
                         .bind(room).execute(&db).await;
                 }
             }
-        });
-
-        let child_for_store = child_slot.clone();
-        self.instances.lock().await.insert(instance_id, ActiveInstance {
-            members: players.iter().map(|p| p.uid).collect(),
-            room_id,
-            port,
-            status: Status::Starting,
-            last_heartbeat: Instant::now(),
-            last_occupied: None,
-            stdin_tx,
-            child: child_for_store,
         });
 
         // Spawn timeout watchdog for this instance (10s to reach ready).

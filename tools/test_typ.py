@@ -1,5 +1,6 @@
 """Five real WS clients through the lobby. Run after cargo build --workspace."""
 import json
+from urllib.error import HTTPError
 import os
 from pathlib import Path
 import secrets
@@ -81,6 +82,11 @@ def test_typ():
             db.close()
             for preset in ("unlimited", "1+0"):
                 room = api(1, "rooms", dict(game_type="take_your_position", timer_preset=preset))["room_id"]
+                try:
+                    api(1,f"rooms/{room}/bots",dict(seat=1,add=True))
+                    raise AssertionError("TYP did not declare bot support")
+                except HTTPError as exc:
+                    assert json.load(exc)["error"]["code"]=="INVALID_PARAMS"
                 for u in range(2, 6):
                     api(u, f"rooms/{room}/join", {})
                 instance = api(1, f"rooms/{room}/start", {})["instance_id"]
@@ -118,6 +124,13 @@ def test_typ():
                             break
                         time.sleep(.05)
                     assert api(1, f"rooms/{room}")["status"] == "Finished"
+                    history = api(1,"account/profile")["history"]
+                    assert history[0]["instance"] == instance and history[0]["version"] == "1.0.0"
+                    assert history[0]["summary"]["scores"] == state["scores"]
+                    assert len([e for e in history[0]["summary"]["events"] if e["kind"]=="RoundResult"]) == 5
+                    pkg = api(1,f"rooms/{room}/package")
+                    assert "renderCardBoard" in pkg["html"] and "lobby_token" not in pkg["html"]
+                    assert pkg["game"]["settings"][0]["key"] == "timer_preset"
                 else:
                     assert receive_all()["current_player"] != state["current_player"]
                 for s in sockets.values():

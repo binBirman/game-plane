@@ -63,6 +63,7 @@ install -d -o lobby -g lobby -m 755 /var/log/lobby
 install -d -m 755 /etc/lobby
 
 echo "==> installing binaries to /usr/local/bin/"
+bash "$(dirname "$BIN_SRC")/gameplane-runtime.sh"
 install -m 755 "$BIN_SRC" /usr/local/bin/lobby
 
 GAME_SRC="$(cd "$(dirname "$BIN_SRC")" && pwd)/tictactoe"
@@ -186,7 +187,7 @@ Verify it's actually serving the new binary:
 For FUTURE upgrades (no manual delete needed, keeps DB + env):
 
     cd /opt/lobby-<newver>
-    sudo ./upgrade.sh                   # stop → swap binaries → force games.toml → restart
+    sudo ./upgrade.sh                   # stop → swap binaries → preserve games.toml → restart
 
 Live log:
 

@@ -513,3 +513,10 @@ WS 失败：
 ### 0.6 对局计时
 
 timer_preset 可取 unlimited 或 A+B，A 为每次行动秒数，B 为全局备用秒数。300+0 表示每次 300 秒、无备用。不限时快照 times 为空数组。仍有已认证连接时不按无操作时长销毁对局，所有玩家离线后保留超时回收。终局快照先写出再报告 finished，重开由房主从房间启动新实例。
+
+## 0.7.0 兼容扩展
+
+房间在创建时固定游戏版本，config 为经过游戏清单校验的设置对象。房间和对局的状态机、票据及错误码不变。finished.result.online 保持原义，新增可选 summary，内容为可向该局所有参与者展示的结算 JSON，不包含私有手牌或凭据。历史按开局参与者记录。
+
+### 可选机器人席位
+游戏声明 max_bots 后，房主可以在 Waiting / Finished 阶段向 POST /api/rooms/:room_id/bots 提交 {"seat":1,"add":true}，移除用 false。席位从 0 计。返回 {"ok":true}。使用既有 NOT_HOST、ROOM_NOT_WAITING、INVALID_PARAMS 错误。机器人占用总人数，UID 为 -(seat+1)，房间 players 中 bot=true。LobbyInit.players 中负 UID 同样标记 bot=true，由游戏进程控制。机器人不登录，不计入在线真人或历史查询主体。未声明时上限为 0。

@@ -23,6 +23,7 @@ struct TicTacToe {
     players: Vec<i64>,
     phase: String, // "playing" | "finished"
     winner: Option<i64>,
+    bot: Option<i64>,
 }
 
 #[async_trait]
@@ -38,6 +39,7 @@ impl GameLogic for TicTacToe {
             players: player_uids,
             phase: "playing".into(),
             winner: None,
+            bot: players.iter().find(|p| p.bot).map(|p| p.uid),
         }
     }
 
@@ -90,6 +92,41 @@ impl GameLogic for TicTacToe {
         ActionOutcome::Ok
     }
 
+    fn tick_changed(&mut self) -> bool {
+        if self.is_over() || self.bot != Some(self.turn) {
+            return false;
+        }
+        // Win when possible, otherwise block a line, then prefer the center and corners.
+        let empty: Vec<_> = [4, 0, 2, 6, 8, 1, 3, 5, 7]
+            .into_iter()
+            .filter(|&i| self.board[i].is_none())
+            .collect();
+        let Some(&first) = empty.first() else {
+            return false;
+        };
+        let mut cell = first;
+        'search: for uid in [
+            self.turn,
+            self.players
+                .iter()
+                .copied()
+                .find(|&u| u != self.turn)
+                .unwrap(),
+        ] {
+            for &i in &empty {
+                self.board[i] = Some(uid);
+                let wins = self.check_winner() == Some(uid);
+                self.board[i] = None;
+                if wins {
+                    cell = i;
+                    break 'search;
+                }
+            }
+        }
+        self.handle_action(self.turn, json!({"action":"move","cell":cell}));
+        true
+    }
+
     fn is_over(&self) -> bool {
         self.phase == "finished"
     }
@@ -102,7 +139,6 @@ impl GameLogic for TicTacToe {
             time_limit_ms: None,
         }
     }
-
 
     fn result(&self) -> Value {
         json!({

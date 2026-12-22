@@ -102,9 +102,6 @@ impl GameRegistry {
         self
     }
 
-    pub fn get(&self, game_type: &str) -> Option<&GameEntry> {
-        self.by_type.get(game_type)
-    }
 
     pub fn list_enabled(&self) -> Vec<&GameEntry> {
         let mut v: Vec<&GameEntry> = self.by_type.values().collect();

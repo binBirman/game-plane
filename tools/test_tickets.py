@@ -74,6 +74,44 @@ def test_tickets():
                                (token, uid, f"{ttl} seconds"))
             db.close()
             a, b, outsider, expired, other = tokens
+            bot_room = post("rooms", a, {"game_type":"tictactoe"})["room_id"]
+            bots=f"rooms/{bot_room}/bots"
+            post(bots,b,dict(seat=1,add=True),"NOT_HOST")
+            post(bots,a,dict(seat=0,add=True),"INVALID_PARAMS")
+            post(bots,a,dict(seat=1,add=True))
+            post(f"rooms/{bot_room}/join", b, error="ROOM_FULL")
+            post(bots,a,dict(seat=1,add=False))
+            post(bots,a,dict(seat=1,add=True))
+            instance=post(f"rooms/{bot_room}/start",a)["instance_id"]
+            post(bots,a,dict(seat=1,add=False),"ROOM_NOT_WAITING")
+            for _ in range(100):
+                try:
+                    key=post(f"instances/{instance}/ticket",a)["ticket"]
+                    break
+                except AssertionError:
+                    time.sleep(.05)
+            with connect(key) as ws:
+                for move in [0,1,3]:
+                    send_text(ws,json.dumps(dict(type="game",data=dict(action="move",cell=move))))
+                    snap=json.loads(recv_text(ws))["state"]
+                    assert snap["players"]==[1,-2] and snap["board"][move]==1
+                    result=json.loads(recv_text(ws))["state"]
+                    assert result["board"][4]==-2
+                assert result["winner"]==-2, result
+            for _ in range(80):
+                db = sqlite3.connect(Path(tmp) / "test.db")
+                row=db.execute("SELECT members,summary FROM match_history WHERE instance=?",(instance,)).fetchone()
+                db.close()
+                if row: break
+                time.sleep(.05)
+            assert row and json.loads(row[0])==[1] and json.loads(row[1])["winner"]==-2
+            post(bots,a,dict(seat=1,add=False))
+            post(bots,a,dict(seat=1,add=True))
+            post(f"rooms/{bot_room}/leave",a)
+            db=sqlite3.connect(Path(tmp)/"test.db")
+            assert db.execute("SELECT count(*) FROM room_bots WHERE room_id=?",(bot_room,)).fetchone()==(0,)
+            db.close()
+            print("PASS bot permissions, capacity, moves, result, human-only history")
             room = post("rooms", a, {"game_type": "tictactoe"})["room_id"]
             post(f"rooms/{room}/join", b)
             instance = post(f"rooms/{room}/start", a)["instance_id"]

@@ -16,7 +16,7 @@ pub struct AppState {
     pub public_port: u16,
     #[allow(dead_code)]
     pub game_bin_path: PathBuf,
-    pub games: Arc<crate::games::registry::GameRegistry>,
+
     pub instances: Arc<InstanceManager>,
     pub rl_register: RateLimiter,
     pub rl_login: RateLimiter,

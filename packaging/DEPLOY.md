@@ -27,7 +27,7 @@ cd ~/dev/game-plane-main
 VERSION=0.2.0 bash build.sh
 ```
 
-产物：`dist/gameplane-0.6.0.tar.gz`（约 5.7 MB，含 3 个 musl 静态二进制 + 配置）。
+产物：`dist/gameplane-0.7.0.tar.gz`（约 5.7 MB，含 3 个 musl 静态二进制 + 配置）。
 
 **如果 build.sh 报错**：
 
@@ -44,13 +44,13 @@ VERSION=0.2.0 bash build.sh
 
 ```bash
 # 上传包（从你的开发机）
-scp dist/gameplane-0.6.0.tar.gz user@server:
+scp dist/gameplane-0.7.0.tar.gz user@server:
 
 # 上服务器
 ssh user@server
 cd ~
-tar xzf gameplane-0.6.0.tar.gz
-cd gameplane-0.6.0
+tar xzf gameplane-0.7.0.tar.gz
+cd gameplane-0.7.0
 ls -la     # 应该看到 lobby / tictactoe / take_your_position + games.toml + install.sh 等
 ```
 
@@ -161,7 +161,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 6. 升级（覆盖旧版）
 
-把上面的 `dist/gameplane-0.6.0.tar.gz` 拷过去重新走第 2 步即可。`install.sh` 会自动覆盖 binary、重启服务、保留 `/var/lib/lobby/lobby.db`（用户数据）。
+把上面的 `dist/gameplane-0.7.0.tar.gz` 拷过去重新走第 2 步即可。`install.sh` 会自动覆盖 binary、重启服务、保留 `/var/lib/lobby/lobby.db`（用户数据）。
 
 **注意**：如果旧版 `games.toml` 里只注册了 tictactoe，加 `--force-games-toml`：
 

@@ -1,0 +1,30 @@
+{
+  "id": "take_your_position",
+  "version": "1.0.0",
+  "protocol_version": 1,
+  "name": "TYP · Take Your Position",
+  "author": "Game Plane",
+  "description": "暗出手牌，预判五人排名，争夺五轮最高分。",
+  "min_players": 5,
+  "max_players": 5,
+  "estimated_minutes": 20,
+  "server": "server/take_your_position",
+  "client": "client/index.html",
+  "rules": "rules.md",
+  "cover": "cover.png",
+  "settings": [
+    {
+      "key": "timer_preset",
+      "label": "计时模式 · 每步秒数 + 整局备用秒数",
+      "type": "select",
+      "options": [
+        "30+60",
+        "40+120",
+        "60+180",
+        "300+0",
+        "unlimited"
+      ],
+      "default": "40+120"
+    }
+  ]
+}

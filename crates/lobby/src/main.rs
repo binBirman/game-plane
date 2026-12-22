@@ -99,6 +99,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    admin::packages::seed(&db,&games).await?;
     let instances = Arc::new(InstanceManager::new(db.clone(), cfg.game_bin_path.clone()));
 
     let state = Arc::new(AppState {
@@ -109,7 +110,7 @@ async fn main() -> Result<()> {
         public_host: cfg.public_host.clone(),
         public_port: cfg.public_port,
         game_bin_path: cfg.game_bin_path.clone(),
-        games: games.clone(),
+
         instances: instances.clone(),
         rl_register: crate::ratelimit::RateLimiter::new(
             std::time::Duration::from_secs(60),

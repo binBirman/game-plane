@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=lobby
 Group=lobby
+Environment=GAMEPLANE_ISOLATE=1
 EnvironmentFile=/etc/lobby/lobby.env
 ExecStart=/usr/local/bin/lobby
 WorkingDirectory=/var/lib/lobby

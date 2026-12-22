@@ -2,7 +2,7 @@
 # One-command in-place upgrade for an existing lobby deployment.
 #
 # Run this from the extracted tarball directory, exactly like install.sh:
-#   cd /opt/lobby-<version>
+#   cd /opt/gameplane-<version>
 #   sudo ./upgrade.sh
 #
 # It does everything install.sh does PLUS the things you'd otherwise have to
@@ -10,7 +10,7 @@
 #   1. Stop the service before swapping binaries (avoids "text file busy").
 #   2. Kill orphaned game subprocesses (take_your_position / tictactoe) so a
 #      stale binary can't linger after the lobby restarts.
-#   3. Force-overwrite /etc/lobby/games.toml with the packaged version.
+#   3. Preserve /etc/lobby/games.toml and seed it only if missing.
 #   4. Restart the service and verify it came back up + serves the right games.
 #
 # Data is preserved: /var/lib/lobby/lobby.db and /etc/lobby/lobby.env are kept.
@@ -39,6 +39,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_SRC="$DIR/lobby"
 [[ -x "$BIN_SRC" ]] || { echo "ERROR: lobby binary not found in $DIR" >&2; exit 1; }
 
+bash "$DIR/gameplane-runtime.sh"
 echo "==> stopping lobby.service (if running)"
 if systemctl is-active --quiet lobby.service 2>/dev/null; then
     systemctl stop lobby.service
@@ -62,12 +63,12 @@ for g in tictactoe take_your_position; do
     fi
 done
 
-# systemd unit + games.toml (force overwrite so new games appear).
+# systemd unit + games.toml (keep local registry overrides).
 install -m 644 "$DIR/lobby.service" /etc/systemd/system/lobby.service
 systemctl daemon-reload
 systemctl enable lobby.service >/dev/null 2>&1 || true
-install -m 644 -o root -g lobby "$DIR/games.toml" /etc/lobby/games.toml
-echo "    /etc/lobby/games.toml (overwritten)"
+test -f /etc/lobby/games.toml || install -m 644 -o root -g lobby "$DIR/games.toml" /etc/lobby/games.toml
+echo "    /etc/lobby/games.toml (preserved)"
 
 echo "==> binaries installed:"
 md5sum /usr/local/bin/lobby /usr/local/bin/tictactoe /usr/local/bin/take_your_position

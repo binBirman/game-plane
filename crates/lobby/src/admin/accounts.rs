@@ -109,3 +109,41 @@ async fn replace_password(
     s.instances.revoke(uid, None, None).await;
     Ok(ok())
 }
+
+pub(super) async fn profile(State(s): State<SharedState>, u: CurrentUser) -> Reply {
+    let (username, nickname, created): (String, String, String) =
+        sqlx::query_as("SELECT username,nickname,created_at FROM users WHERE id=?")
+            .bind(u.uid)
+            .fetch_one(&s.db)
+            .await?;
+    let history=sqlx::query_scalar::<_,String>("SELECT json_object('instance',instance,'room',room,'game',game,'title',title,'version',version,'summary',json(summary),'ended',ended)
+        FROM match_history WHERE EXISTS(SELECT 1 FROM json_each(members) WHERE value=?) ORDER BY instance DESC LIMIT 100")
+        .bind(u.uid).fetch_all(&s.db).await?.into_iter().map(|row|serde_json::from_str::<Value>(&row).unwrap_or_default()).collect::<Vec<_>>();
+    Ok(Json(
+        json!({"username":username,"nickname":nickname,"created":created,"uid":u.uid,"history":history}),
+    ))
+}
+pub(super) async fn update(
+    State(s): State<SharedState>,
+    u: CurrentUser,
+    Json(p): Json<Value>,
+) -> Reply {
+    if p["logout_all"] == true {
+        sqlx::query("DELETE FROM sessions WHERE user_id=?")
+            .bind(u.uid)
+            .execute(&s.db)
+            .await?;
+        s.instances.revoke(u.uid, None, None).await;
+    } else {
+        let name = p["nickname"].as_str().ok_or_else(invalid)?.trim();
+        if !(1..=20).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        sqlx::query("UPDATE users SET nickname=? WHERE id=?")
+            .bind(name)
+            .bind(u.uid)
+            .execute(&s.db)
+            .await?;
+    }
+    Ok(ok())
+}

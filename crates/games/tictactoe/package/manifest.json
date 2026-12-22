@@ -1,0 +1,17 @@
+{
+  "id": "tictactoe",
+  "version": "1.0.0",
+  "protocol_version": 1,
+  "name": "井字棋",
+  "author": "Game Plane",
+  "description": "两人轮流落子，抢先在九宫格内连成一线。",
+  "min_players": 2,
+  "max_players": 2,
+  "max_bots": 1,
+  "estimated_minutes": 3,
+  "server": "server/tictactoe",
+  "client": "client/index.html",
+  "rules": "rules.md",
+  "cover": "cover.png",
+  "settings": []
+}

@@ -2,11 +2,16 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GamePlane · 管理中心</title>
+<title>Game Plane · 管理中心</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#172e40;background:#f1f5f7;font:15px/1.6 system-ui,sans-serif}header,nav{background:#102839;color:#c7d7e2;padding:18px 5%;display:flex;align-items:center;gap:15px}header b{letter-spacing:2px;color:#5be1be;margin-right:auto}nav{padding-block:0;gap:4px;overflow:auto}nav:empty{display:none}button,input{font:inherit;border-radius:7px;padding:9px 14px;border:1px solid #d3dfe4}button{cursor:pointer;border:0;background:#087563;color:white;white-space:nowrap}button:hover{filter:brightness(1.12)}header button,nav button{background:transparent;color:inherit}nav button{border-radius:7px 7px 0 0;padding:12px 18px}nav .active{background:#f1f5f7;color:#126755;font-weight:bold}main{margin:38px auto;width:min(1150px,92%)}section,article,form,dialog{background:white;border:1px solid #dce6e9;border-radius:14px;padding:24px;margin:16px 0}section{overflow:auto}form,dialog{width:min(420px,96%);margin:6vh auto;padding:32px;box-shadow:0 10px 40px #15324809}dialog{margin:auto}dialog::backdrop{background:#10283988}input{width:100%;margin:5px 0 15px}form button{width:100%;margin-top:8px}label,small,th{color:#526a79}h1,h2{margin:0 0 10px;font-size:24px}h2{font-size:18px}aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px}article{margin-bottom:0}strong{display:block;font-size:32px;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}td,th{padding:12px 10px;border-bottom:1px solid #ecf0f3}td button{font-size:13px;padding:6px 10px;margin:2px;background:#e1f3ee;color:#085f50}.risk{background:#fce9e6;color:#a9362d}#notice{color:#a9362d;text-align:center}#notice:not(:empty){padding:14px}a{color:#176956}#search{max-width:320px}code{user-select:all;overflow-wrap:anywhere}p{overflow-wrap:anywhere}#stamp{float:right}em{font-style:normal;color:#087563}button:disabled{opacity:.6;cursor:wait}
+#package-dialog{width:min(660px,96vw);max-width:none;max-height:92vh;overflow:auto}
+#package-dialog form{padding:10px;width:100%;max-width:none;margin:0}
+#package-dialog textarea{width:100%;border:1px solid #cedce3;padding:9px;border-radius:7px;font:inherit}
+.editor{display:grid;grid-template-columns:42% 1fr;gap:16px}.editor img{width:100%;aspect-ratio:3/4;object-fit:cover;background:#eef5f6}
+#package-dialog iframe{border:0;width:100%;height:50vh}
 </style>
-<header><b>◈ GamePlane</b>管理中心<button id="out" hidden>退出</button></header>
+<header><b>◈ Game Plane</b>管理中心<button id="out" hidden>退出</button></header>
 <nav></nav><div role="alert" id="notice"></div><main></main>
 <dialog><h2>一次性重置码</h2><p>请通过已核实的联系方式发送给本人。15 分钟有效，关闭后无法再次查看。</p><code></code><p><button id="done">已保存，关闭</button></p></dialog>
 <script>
@@ -20,6 +25,7 @@ function notice(t=''){$('#notice').textContent=t}
 async function api(path,body){
  const opts=body?{method:'POST',headers:{'Content-Type':'application/json','X-Gameplane-Admin':'1'},body:JSON.stringify(body)}:{};
  const r=await fetch('/api/admin/'+path,opts);
+ if(r.status===413)throw Error("上传超过网关限制，请检查 Nginx 的 client_max_body_size");
  const d=await r.json();
  if(!r.ok){
   if(r.status===401 && view>=0)auth('login');
@@ -28,6 +34,7 @@ async function api(path,body){
  return d
 }
 function auth(mode){
+ document.querySelector('#package-dialog')?.close();
  epoch++;view=-1;data=null;nav.innerHTML='';notice();
  const login=mode==='login';$('#out').hidden=login;
  const pwd=(label,name,auto)=>'<label>'+label+'<input required type="password" name="'+name+'" autocomplete="'+auto+'"></label>';
@@ -58,9 +65,16 @@ function render(){
  case 2: html='<p>请通过已知联系方式核实身份后再发码。</p>'+table(['申请','UID','账号','申请时间 UTC','状态','操作'],requests.map(r=>[r.id,r.uid,esc(r.name),esc(r.time),states[r.status],r.status==='pending'?btn('approve',r.id)+btn('reject',r.id):'—']));break;
  case 3: html=table(['房间','游戏','房主 UID','成员','状态','操作'],rooms.map(r=>[r.id,esc(r.game),r.host,esc(r.members),states[r.status],r.status==='Starting'?'启动中':btn('destroy',r.id)]));break;
  case 4: html=instancesTable();break;
- case 5: html='<p>停用后禁止新建房间和开局，已有对局继续。</p>'+table(['游戏','标识','人数','状态','操作'],games.map(g=>[esc(g.name),esc(g.game),g.min+' – '+g.max,g.enabled?'已启用':'已停用',btn(g.enabled?'disable':'enable',g.game)]));break;
+ case 5:
+  html='<button data-pkg="import">＋ 导入游戏包</button><p>上传 ZIP → 编辑资料 → 试运行 → 发布。切换版本仅影响新房间。</p>'+
+   table(['游戏','版本','人数','状态','管理'],games.map((g,i)=>{
+    const op=(a,t)=>'<button data-idx="'+i+'" data-pkg="'+a+'">'+t+'</button>';
+    return [esc(g.name)+'<br><small>'+esc(g.id)+'</small>',esc(g.version)+(g.builtin?' · 内置':''),g.min_players+'–'+g.max_players,
+     g.active?(g.enabled?'已启用':'已停用'):g.tested?'可发布':'草稿',
+     op('edit','资料')+op('test','试运行')+(g.active?btn(g.enabled?'disable':'enable',g.id):g.tested?op('publish','切换并启用'):'')+op('delete','删除')];
+   }));break;
  case 6: html=table(['时间 UTC','来源','操作','目标'],logs.map(l=>[esc(l.at),esc(l.ip),esc(labels[l.action]||l.action),esc(l.target)]));break;
- case 7: html='<h2>GamePlane '+esc(version)+'</h2><p>访问范围　'+({public:'公网 HTTPS',lan:'局域网及本机',localhost:'仅本机'})[mode]+'</p><p>通过服务器 LOBBY_ADMIN_ACCESS 配置，重启生效。</p><button id="change">修改管理员密码</button>';break;
+ case 7: html='<h2>Game Plane '+esc(version)+'</h2><p>访问范围　'+({public:'公网 HTTPS',lan:'局域网及本机',localhost:'仅本机'})[mode]+'</p><p>通过服务器 LOBBY_ADMIN_ACCESS 配置，重启生效。</p><button id="change">修改管理员密码</button>';break;
  }
  $('#content').innerHTML=view===0?html:'<section>'+html+'</section>';
  if($('#change'))$('#change').onclick=()=>auth('change');
@@ -81,7 +95,103 @@ function go(i){
  refresh()
 }
 nav.onclick=e=>{if(e.target.dataset.page)go(+e.target.dataset.page)};
+const readFile=file=>new Promise((resolve,reject)=>{
+ const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);
+});
+function manage(action,g){
+ const titles={import:'导入新游戏或版本',edit:'编辑游戏资料',test:'隔离试运行',publish:'切换版本并启用',delete:'删除此版本'};
+ const dlg=document.createElement('dialog');
+ dlg.id='package-dialog';
+ const title=g?esc(g.id)+' · '+esc(g.version):'';
+ let body='';
+ if(action==='import')body='<p>仅上传你信任的 Linux 游戏包。最大 24 MiB，校验后保存为草稿。</p><input required type="file" accept=".zip" name="file">';
+ if(action==='delete')body='<p>删除后该版本号不再复用，历史成绩保留。请先解散关联房间。</p>';
+ if(action==='test')body='<p>将实际运行服务器程序，检查初始化、心跳及退出，并进入管理员专用测试桌。只运行可信程序。</p>';
+ if(action==='publish')body='<p>新房间将立即使用该版本，已有房间保留原版本。</p>';
+ if(action==='edit'){
+  body='<div class="editor"><div><img alt="游戏封面"><input name="image" type="file" accept="image/png,image/jpeg,image/webp"><p>上传后按竖版 3∶4 居中裁剪</p></div><div>'+
+    [['name','名称'],['author','作者'],['estimated_minutes','预计分钟'],['order','排序（小值在前）']].map(([k,t])=>'<label>'+t+'<input name="'+k+'" value="'+esc(g[k]??'')+'"></label>').join('')+'</div></div>'+
+    '<label>简介<textarea name="description">'+esc(g.description||'')+'</textarea></label><label>规则（支持标题和列表）<textarea rows="7" name="rules">'+esc(g.rules||'')+'</textarea></label>'+
+    '<label>默认设置（JSON）<textarea name="defaults">'+esc(JSON.stringify(Object.fromEntries((g.settings||[]).map(f=>[f.key,f.default]))))+'</textarea></label>';
+ }
+ dlg.innerHTML='<form><h2>'+titles[action]+'</h2><small>'+title+'</small>'+body+
+   '<label>管理员密码<input required type="password" autocomplete="current-password" name="password"></label><p role="status"></p><button type="submit">确认</button> <button type="button">关闭</button></form>';
+ document.body.append(dlg);dlg.showModal();
+ const form=dlg.querySelector('form'),status=form.querySelector('[role=status]'),submit=form.querySelector('[type=submit]');
+ form.querySelector('[type=button]').onclick=()=>dlg.close();
+ let cover;
+ if(action==='edit'){
+  const img=form.querySelector('img');
+  if(g.cover)img.src=g.cover;
+  form.elements.image.onchange=async e=>{
+   if(!e.target.files.length)return;
+   submit.disabled=true;
+   try{
+    const pic=await createImageBitmap(e.target.files[0]);
+    const canvas=document.createElement('canvas');canvas.width=900;canvas.height=1200;
+    const scale=Math.max(900/pic.width,1200/pic.height),w=scale*pic.width,h=scale*pic.height;
+    canvas.getContext('2d').drawImage(pic,(900-w)/2,(1200-h)/2,w,h);pic.close();
+    cover=canvas.toDataURL('image/webp',.84);img.src=cover;
+   }catch{status.textContent='图片解码失败'}finally{submit.disabled=false}
+  };
+ }
+ dlg.onclose=()=>dlg.remove();
+ form.onsubmit=async e=>{
+  e.preventDefault();submit.disabled=true;status.textContent='处理中…';
+  try{
+   const fd=new FormData(form);
+   const p={action,id:g?.id,version:g?.version,password:fd.get('password')};
+   if(action==='import'){
+    const file=fd.get('file');if(file.size>24*1024*1024)throw Error('游戏包超过 24 MiB');
+    p.archive=(await readFile(file)).split(',')[1];
+   }
+   if(action==='edit'){
+    for(const k of ['name','description','author','rules'])p[k]=fd.get(k);
+    p.defaults=JSON.parse(fd.get('defaults'));p.cover=cover;
+    p.estimated_minutes=Number(fd.get('estimated_minutes'));p.order=Number(fd.get('order'));
+   }
+   const result=await api('packages',p);
+   await refresh();
+   if(action==='test'){
+    status.textContent='服务端通过，等待客户端 ready…';
+    form.elements.password.value='';submit.hidden=true;
+    const players=Array.from({length:g.min_players},(_,i)=>({uid:i+1,nickname:'测试 '+(i+1),seat:i}));
+    const frames=[],pending=players.map(()=>[]),tabs=document.createElement('div');
+    form.append(tabs);
+    const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/admin/trial');
+    const send=(frame,data)=>frame.contentWindow.postMessage(data,'*');
+    const relay=event=>{
+     const i=frames.findIndex(f=>f.contentWindow===event.source);
+     if(i<0)return;
+     const f=frames[i],uid=i+1;
+     if(event.data?.type==='ready'&&!f.dataset.ready){
+      f.dataset.ready='1';
+      send(f,{type:'init',uid,instance:0,room:{room_id:0,host_uid:1,game_type:g.id,players}});
+      pending[i].forEach(x=>send(f,x));pending[i]=[];
+     }else if(event.data?.type==='action'&&ws.readyState===1)ws.send(JSON.stringify({uid,data:event.data.data}));
+    };
+    window.addEventListener('message',relay);
+    dlg.addEventListener('close',()=>{window.removeEventListener('message',relay);ws.close()});
+    ws.onopen=()=>ws.send(result.trial);
+    ws.onmessage=e=>{
+     const {uid,data}=JSON.parse(e.data),f=frames[uid-1],msg={type:'message',data};
+     if(f.dataset.ready)send(f,msg);else pending[uid-1].push(msg);
+     if(data.type==='snapshot')status.textContent='测试桌 · 点击座位切换视角，最长 10 分钟';
+    };
+    ws.onclose=()=>status.textContent='测试桌已关闭';
+    players.forEach((p,i)=>{
+     const frame=document.createElement('iframe');frame.sandbox='allow-scripts';frame.hidden=i!==0;
+     frame.srcdoc='<meta http-equiv="Content-Security-Policy" content="default-src \'none\';script-src \'unsafe-inline\';style-src \'unsafe-inline\';img-src data:;font-src data:;base-uri \'none\';form-action \'none\'">'+result.html;
+     frames.push(frame);form.append(frame);
+     const tab=document.createElement('button');tab.type='button';tab.textContent=p.nickname;
+     tab.onclick=()=>frames.forEach(x=>x.hidden=x!==frame);tabs.append(tab);
+    });
+   }else{dlg.close();notice(result.target?'已保存草稿 '+result.target:'操作成功')}
+  }catch(err){status.textContent=err.message}finally{submit.disabled=false}
+ };
+}
 main.onclick=async e=>{
+ if(e.target.dataset.pkg)return manage(e.target.dataset.pkg,data.games[e.target.dataset.idx]);
  const b=e.target, {act,id}=b.dataset;if(!act)return;
  const hint=['issue','approve'].includes(act)?'请确认已核实身份。旧码将失效。':['stop','destroy'].includes(act)?'当前对局将立即结束。':'';
  if(!confirm(labels[act]+' · '+id+'？ '+hint))return;
