@@ -321,6 +321,8 @@ pub async fn leave(
             return Err(ApiError::NotInRoom);
         }
 
+        state.instances.revoke(user.uid, None, Some(room_id)).await;
+
         // Auto-close when empty; otherwise, if the host left, promote the
         // earliest-joined remaining player so every room always has a host.
         let remaining: Vec<(i64,)> = sqlx::query_as(
@@ -370,6 +372,15 @@ struct RoomRowStart {
     variant: Option<String>,
     config: Option<String>,
     timer_preset: String,
+}
+
+pub async fn ticket(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+    user: CurrentUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let grant = state.instances.issue_ticket(id, user.uid, &user.token).await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(grant)))
 }
 
 pub async fn start(
@@ -434,32 +445,14 @@ pub async fn start(
             }
         }
 
-        // Every non-expired session per player. A user can hold several active
-        // sessions (re-logins in another tab leave old rows until GC); we pass
-        // them all so the game accepts any of them on login/reconnect, not just
-        // the "latest".
-        let token_rows: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT rp.uid, s.token
-             FROM room_players rp
-             JOIN sessions s ON s.user_id = rp.uid
-             WHERE rp.room_id = ?
-               AND s.expires_at >= datetime('now')
-             ORDER BY rp.uid, s.created_at",
+        let rows: Vec<_> = sqlx::query_scalar::<_, i64>(
+            "SELECT uid FROM room_players WHERE room_id = ? ORDER BY uid",
         )
         .bind(room_id)
         .fetch_all(&state.db)
         .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
-
-        let mut by_uid: std::collections::BTreeMap<i64, Vec<String>> =
-            std::collections::BTreeMap::new();
-        for (uid, tok) in token_rows {
-            by_uid.entry(uid).or_default().push(tok);
-        }
-        let rows: Vec<protocol::PlayerInit> = by_uid
-            .into_iter()
-            .map(|(uid, sessions)| protocol::PlayerInit { uid, sessions })
-            .collect();
+        .map_err(|e| ApiError::Internal(e.into()))?
+        .into_iter().map(|uid| protocol::PlayerInit { uid }).collect();
 
         if rows.len() < entry.min_players {
             return Err(ApiError::NotEnoughPlayers);

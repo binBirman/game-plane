@@ -1072,7 +1072,7 @@
         app.appendChild(log);
 
         const wsHost = location.host;
-        const url = `ws://${wsHost}/ws/${instanceId}`;
+        const url = `${location.protocol === "https:" ? "wss" : "ws"}://${wsHost}/ws/${instanceId}`;
         gameLog(`连接 ${url}`);
         connectGame(url);
     }
@@ -1130,7 +1130,7 @@
         if (prevBanner) prevBanner.remove();
 
         const wsHost = location.host;
-        const url = `ws://${wsHost}/ws/${instanceId}`;
+        const url = `${location.protocol === "https:" ? "wss" : "ws"}://${wsHost}/ws/${instanceId}`;
         gameLog(`连接 ${url}`);
         connectGame(url);
     }
@@ -2068,10 +2068,17 @@
 
     function connectGame(url) {
         if (gameWs) try { gameWs.close(); } catch {}
-        gameWs = new WebSocket(url);
-        gameWs.onopen = () => {
-            gameLog("已连接，等待登录");
-            gameWs.send(JSON.stringify({ type: "login", uid: myUid, session: state.token }));
+        const socket = gameWs = new WebSocket(url);
+        socket.onopen = async () => {
+            try {
+                const id = new URL(socket.url).pathname.split("/").pop();
+                const { ticket } = await api("/api/instances/" + id + "/ticket");
+                if (gameWs === socket && socket.readyState === WebSocket.OPEN)
+                    socket.send(JSON.stringify({ type: "login", uid: myUid, ticket }));
+            } catch (err) {
+                gameLog("游戏授权失败：" + err.message);
+                socket.close();
+            }
         };
         gameWs.onmessage = (ev) => {
             let msg; try { msg = JSON.parse(ev.data); } catch { gameLog("RAW: " + ev.data); return; }

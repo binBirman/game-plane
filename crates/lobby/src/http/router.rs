@@ -20,6 +20,7 @@ pub fn build(state: SharedState) -> Router {
         .route("/api/rooms/:room_id/join", post(room::join))
         .route("/api/rooms/:room_id/leave", post(room::leave))
         .route("/api/rooms/:room_id/start", post(room::start))
+        .route("/api/instances/:instance_id/ticket", post(room::ticket))
         .route("/ws/:instance_id", get(ws_handler))
         .fallback(static_files::fallback)
         .with_state(state)

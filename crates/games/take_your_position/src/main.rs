@@ -1,6 +1,6 @@
 //! Take Your Position — 5-player trick-prediction card game.
 //!
-//! Communication boilerplate (stdin init, WS, session check, heartbeat,
+//! Communication boilerplate (stdin init, WS, ticket check, heartbeat,
 //! lifecycle events) lives in `game_sdk::run`. This binary only declares
 //! the game crate and wires `TakeYourPosition` into the SDK.
 

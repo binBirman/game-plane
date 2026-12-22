@@ -64,23 +64,23 @@ async fn bridge(client_ws: WebSocket, instance_id: i64, game_port: u16) {
     let (mut ct, mut cr) = client_ws.split();
     let (mut gt, mut gr) = game_ws.split();
 
-    let c2g = tokio::spawn(async move {
+    let c2g = async move {
         while let Some(Ok(msg)) = cr.next().await {
             if gt.send(axum_to_tung(msg)).await.is_err() {
                 break;
             }
         }
-    });
+    };
 
-    let g2c = tokio::spawn(async move {
+    let g2c = async move {
         while let Some(Ok(msg)) = gr.next().await {
             if ct.send(tung_to_axum(msg)).await.is_err() {
                 break;
             }
         }
-    });
+    };
 
-    let _ = tokio::join!(c2g, g2c);
+    tokio::select! { _ = c2g => (), _ = g2c => () }
 }
 
 fn axum_to_tung(m: axum::extract::ws::Message) -> tokio_tungstenite::tungstenite::Message {

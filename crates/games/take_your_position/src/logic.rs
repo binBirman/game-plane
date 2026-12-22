@@ -23,7 +23,6 @@ pub struct TakeYourPositionConfig {
 
 pub struct TakeYourPosition {
     state: GameState,
-    player_sessions: Vec<(i64, Vec<String>)>,
     /// Events from the most recent action, drained by `snapshot`.
     pending_events: Vec<Event>,
 }
@@ -36,28 +35,18 @@ impl GameLogic for TakeYourPosition {
         // Shuffle the seating so the round is random each game.
         let mut uids: Vec<i64> = players.iter().map(|p| p.uid).collect();
         uids.shuffle(&mut rng());
-        let player_sessions = players
-            .iter()
-            .map(|p| (p.uid, p.sessions.clone()))
-            .collect::<Vec<_>>();
         let mut state = GameState::new(build_players(&uids));
         state.timers = Some(StepTimers::from_preset(config.timer_preset.as_deref()));
         state.apply_timer_config();
         state.deal();
         Self {
             state,
-            player_sessions,
             pending_events: vec![
                 Event::PhaseChanged { phase: Phase::PriorPrediction.name().into() },
             ],
         }
     }
 
-    fn validate_session(&self, uid: i64, session: &str) -> bool {
-        self.player_sessions
-            .iter()
-            .any(|(u, ss)| *u == uid && ss.iter().any(|s| s == session))
-    }
 
     fn is_over(&self) -> bool {
         self.state.phase == Phase::End

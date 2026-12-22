@@ -1,15 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-/// One player in the LobbyInit handed to a game process.
-///
-/// `sessions` carries **every non-expired session token Lobby currently has**
-/// for this `uid` — a user may hold several (re-logins in another tab leave
-/// the old row alive until GC). The game must accept ANY of them on
-/// `login` / `reconnect`, not only the "latest" one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerInit {
     pub uid: i64,
-    pub sessions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum GameCommand {
+    Start,
+    Stop { reason: String },
+    Grant { uid: i64, ticket: String, expires_at: i64, session_until: i64, binding: String },
+    Revoke { uid: i64, binding: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

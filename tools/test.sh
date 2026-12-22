@@ -323,7 +323,10 @@ from ws_client import handshake, send_text, recv_text
 host = os.environ['HOST']
 port = int(os.environ['PORT'])
 instance_id = os.environ['INSTANCE_ID']
-token = os.environ['TOKEN_A']
+import urllib.request, json
+req = urllib.request.Request(f'http://{host}:{port}/api/instances/{instance_id}/ticket',
+    method='POST', headers={'Authorization':'Bearer ' + os.environ['TOKEN_A']})
+token = json.load(urllib.request.urlopen(req))['ticket']
 uid_a = int(os.environ['UID_A'])
 
 try:
@@ -333,7 +336,7 @@ except Exception as e:
     sys.exit(1)
 
 try:
-    send_text(sock, '{\"type\":\"login\",\"uid\":' + str(uid_a) + ',\"session\":\"' + token + '\"}')
+    send_text(sock, '{\"type\":\"login\",\"uid\":' + str(uid_a) + ',\"ticket\":\"' + token + '\"}')
     f1 = recv_text(sock)
     f2 = recv_text(sock)
     if not f1 or 'login_ok' not in f1:

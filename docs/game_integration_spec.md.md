@@ -1,3 +1,5 @@
+> 0.5.0 鉴权变更：下文旧版会话传递及校验示例已废止。初始化仅传 UID，登录与重连使用单次游戏票据。以[协议规范](protocol_spec.md)为准。
+
 # Lobby Server Architecture & Game Integration Protocol
 
 Version: 0.1

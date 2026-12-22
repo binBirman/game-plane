@@ -128,7 +128,15 @@ pub fn public_view(g: &GameEntry) -> serde_json::Value {
 /// "exists but not executable" so the start handler can return a useful
 /// `GAME_BINARY_NOT_FOUND` instead of an opaque 500.
 pub fn resolve_binary(bin: &Path) -> BinResolve {
-    use std::os::unix::fs::PermissionsExt;
+    fn executable(md: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            md.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        { md.is_file() }
+    }
 
     // Absolute or relative-with-dir → check the literal path.
     if bin.is_absolute() || bin.components().count() > 1 {
@@ -136,7 +144,7 @@ pub fn resolve_binary(bin: &Path) -> BinResolve {
             Err(e) => BinResolve::NotFound(e.to_string()),
             Ok(md) if !md.is_file() => BinResolve::NotFound("not a regular file".into()),
             Ok(md) => {
-                if md.permissions().mode() & 0o111 == 0 {
+                if !executable(&md) {
                     BinResolve::NotExecutable
                 } else {
                     BinResolve::Ok
@@ -155,7 +163,7 @@ pub fn resolve_binary(bin: &Path) -> BinResolve {
         tried.push(candidate.display().to_string());
         if let Ok(md) = std::fs::metadata(&candidate) {
             if md.is_file() {
-                return if md.permissions().mode() & 0o111 != 0 {
+                return if executable(&md) {
                     BinResolve::Ok
                 } else {
                     BinResolve::NotExecutable

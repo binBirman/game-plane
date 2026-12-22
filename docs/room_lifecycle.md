@@ -1,3 +1,5 @@
+> 0.5.0 鉴权变更：下文旧版会话传递及校验示例已废止。初始化仅传 UID，登录与重连使用单次游戏票据。以[协议规范](protocol_spec.md)为准。
+
 # 房间生命周期（V1）
 
 > 适用版本：`lobby` v0.1.x（`crates/lobby/`）。状态机定义见 `crates/lobby/src/http/room.rs` 与 `crates/lobby/src/instance/manager.rs`；错误码表见 `docs/protocol_spec.md` §3。

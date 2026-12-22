@@ -1,6 +1,6 @@
 //! Tic-Tac-Toe game implementing `GameLogic` via game-sdk.
 //!
-//! All communication boilerplate (stdin init, WS server, heartbeat, session
+//! All communication boilerplate (stdin init, WS server, heartbeat, ticket
 //! validation, lifecycle events) lives in `game_sdk::run`. This binary only
 //! contains the game rules.
 
@@ -21,7 +21,6 @@ struct TicTacToe {
     board: [Option<i64>; 9],
     turn: i64,
     players: Vec<i64>,
-    player_sessions: Vec<(i64, Vec<String>)>,
     phase: String, // "playing" | "finished"
     winner: Option<i64>,
 }
@@ -31,17 +30,12 @@ impl GameLogic for TicTacToe {
     type Config = TicTacToeConfig;
 
     fn new(players: &[PlayerInit], _config: &Self::Config) -> Self {
-        let player_sessions = players
-            .iter()
-            .map(|p| (p.uid, p.sessions.clone()))
-            .collect();
         let player_uids: Vec<i64> = players.iter().map(|p| p.uid).collect();
         let turn = player_uids.first().copied().unwrap_or(0);
         Self {
             board: [None; 9],
             turn,
             players: player_uids,
-            player_sessions,
             phase: "playing".into(),
             winner: None,
         }
@@ -109,11 +103,6 @@ impl GameLogic for TicTacToe {
         }
     }
 
-    fn validate_session(&self, uid: i64, session: &str) -> bool {
-        self.player_sessions
-            .iter()
-            .any(|(u, ss)| *u == uid && ss.iter().any(|s| s == session))
-    }
 
     fn result(&self) -> Value {
         json!({

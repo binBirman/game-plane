@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use protocol::GameCommand;
+use crate::http::error::ApiError;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -119,16 +122,12 @@ pub enum GameEvent {
     Action,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(tag = "cmd")]
-pub enum GameCommand {
-    #[serde(rename = "start")]
-    Start,
-    #[serde(rename = "stop")]
-    Stop { reason: String },
+fn binding(id: i64, token: &str) -> String {
+    format!("{:x}", Sha256::digest(format!("{id}:{token}")))
 }
 
 struct ActiveInstance {
+    members: Vec<i64>,
     room_id: i64,
     port: u16,
     status: Status,
@@ -138,6 +137,7 @@ struct ActiveInstance {
 }
 
 pub struct InstanceManager {
+    grants: Mutex<()>,
     db: SqlitePool,
     #[allow(dead_code)]
     default_bin: PathBuf,
@@ -148,6 +148,7 @@ impl InstanceManager {
     pub fn new(db: SqlitePool, default_bin: PathBuf) -> Self {
         Self {
             db,
+            grants: Mutex::new(()),
             default_bin,
             instances: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -340,6 +341,7 @@ impl InstanceManager {
 
         let child_for_store = child_slot.clone();
         self.instances.lock().await.insert(instance_id, ActiveInstance {
+            members: players.iter().map(|p| p.uid).collect(),
             room_id,
             port,
             status: Status::Starting,
@@ -408,12 +410,19 @@ impl InstanceManager {
             if !g.contains_key(&instance_id) {
                 return;
             }
-            if Instant::now() >= deadline {
-                warn!(instance_id, "graceful shutdown timeout, force-killing");
-                if let Some(mut c) = child.lock().await.take() {
+            // A shutdown event marks the instance stopped but leaves it in the map.
+            let mut slot = child.lock().await;
+            let exited = match slot.as_mut() {
+                Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+                None => true,
+            };
+            if exited || Instant::now() >= deadline {
+                if let Some(mut c) = slot.take().filter(|_| !exited) {
+                    warn!(instance_id, "graceful shutdown timeout, force-killing");
                     let _ = c.start_kill();
                     let _ = c.wait().await;
                 }
+                drop(slot);
                 g.remove(&instance_id);
                 let _ = sqlx::query("UPDATE game_instances SET status='stopped', end_time=datetime('now') WHERE instance_id=?")
                     .bind(instance_id).execute(&self.db).await;
@@ -421,6 +430,7 @@ impl InstanceManager {
                     .bind(room_id).execute(&self.db).await;
                 return;
             }
+            drop(slot);
             drop(g);
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -457,30 +467,50 @@ impl InstanceManager {
         timed_out
     }
 
-    /// Push a freshly-issued session token to every running game instance.
-    /// Each game adds it to its in-memory session registry so users who re-logged
-    /// in after game start can still authenticate.
-    pub async fn broadcast_session(&self, uid: i64, session: &str) -> usize {
-        let line = format!(
-            "{{\"event\":\"add_session\",\"uid\":{uid},\"session\":\"{session}\"}}\n"
-        );
-        let g = self.instances.lock().await;
-        let mut pushed = 0usize;
-        for (id, h) in g.iter() {
-            if matches!(h.status, Status::Stopped | Status::Finished | Status::Abnormal) {
-                continue;
+    pub async fn issue_ticket(&self, id: i64, uid: i64, token: &str)
+        -> Result<serde_json::Value, ApiError>
+    {
+        // Order grant and revoke without holding the instance map across SQL or I/O.
+        let _order = self.grants.lock().await;
+        let (room, tx) = {
+            let map = self.instances.lock().await;
+            let h = map.get(&id).ok_or(ApiError::InstanceNotFound)?;
+            if !matches!(h.status, Status::Ready | Status::Running) {
+                return Err(ApiError::InstanceNotReady);
             }
-            match h.stdin_tx.send(line.clone()).await {
-                Ok(()) => {
-                    info!(instance_id = id, uid, "session pushed to game stdin");
-                    pushed += 1;
-                }
-                Err(_) => {
-                    warn!(instance_id = id, "failed to push session (stdin closed)");
-                }
+            if !h.members.contains(&uid) { return Err(ApiError::NotInRoom); }
+            (h.room_id, h.stdin_tx.clone())
+        };
+        let session_until: i64 = sqlx::query_scalar(
+            "SELECT unixepoch(s.expires_at) FROM sessions s
+             JOIN room_players rp ON rp.uid=s.user_id
+             WHERE rp.room_id=? AND s.user_id=? AND s.token=?
+             AND unixepoch(s.expires_at)>unixepoch('now')"
+        ).bind(room).bind(uid).bind(token).fetch_optional(&self.db).await
+            .map_err(|e| ApiError::Internal(e.into()))?.ok_or(ApiError::InvalidCredentials)?;
+        let ticket = crate::auth::session::generate_token();
+        let expires_at = session_until.min(chrono::Utc::now().timestamp() + 30);
+        let cmd = GameCommand::Grant {
+            uid, ticket: ticket.clone(), expires_at, session_until, binding: binding(id, token),
+        };
+        tx.try_send(serde_json::to_string(&cmd).unwrap()).map_err(|_| ApiError::InstanceNotReady)?;
+        Ok(serde_json::json!({"ticket": ticket, "expires_at": expires_at}))
+    }
+
+    // Call after deleting the session. The shared guard orders in-flight ticket requests.
+    pub async fn revoke(&self, uid: i64, token: Option<&str>, room: Option<i64>) {
+        let _order = self.grants.lock().await;
+        let targets: Vec<_> = self.instances.lock().await.iter()
+            .filter(|(_, h)| h.members.contains(&uid) && room.map_or(true, |r| h.room_id == r))
+            .map(|(&id, h)| (id, h.stdin_tx.clone(), h.child.clone())).collect();
+        for (id, tx, child) in targets {
+            let cmd = GameCommand::Revoke { uid, binding: token.map(|t| binding(id, t)) };
+            let send = tx.send(serde_json::to_string(&cmd).unwrap());
+            if !matches!(tokio::time::timeout(Duration::from_secs(1), send).await, Ok(Ok(()))) {
+                warn!(instance_id = id, "cannot deliver revocation, stopping child");
+                if let Some(c) = child.lock().await.as_mut() { let _ = c.start_kill(); }
             }
         }
-        pushed
     }
 
     /// Iterate active instances; stop everything (called on SIGTERM).

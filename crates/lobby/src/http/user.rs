@@ -187,11 +187,12 @@ pub async fn logout(
         return Ok(Json(serde_json::json!({"ok": true})));
     };
 
-    let res = sqlx::query("DELETE FROM sessions WHERE token = ?")
-        .bind(&token)
-        .execute(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(anyhow::Error::from(e)))?;
-    tracing::info!(deleted = res.rows_affected(), "logout");
+    let uid: Option<i64> = sqlx::query_scalar("DELETE FROM sessions WHERE token = ? RETURNING user_id")
+        .bind(&token).fetch_optional(&state.db).await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    if let Some(uid) = uid {
+        state.instances.revoke(uid, Some(&token), None).await;
+    }
+    tracing::info!("logout");
     Ok(Json(serde_json::json!({"ok": true})))
 }

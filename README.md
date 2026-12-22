@@ -335,6 +335,7 @@ PORT=8192 bash tools/test.sh
 ### 手动 WS 调试
 
 ```bash
+# 先用大厅 Bearer 调用 POST /api/instances/1/ticket 获取一次性票据
 # 用工具 ws_client.py
 python3 tools/ws_client.py &
 python3 -c "
@@ -342,7 +343,7 @@ import socket, sys
 sys.path.insert(0, 'tools')
 from ws_client import handshake, send_text, recv_text
 sock = handshake('127.0.0.1', 8192, '/ws/1')
-send_text(sock, '{\"type\":\"login\",\"uid\":1,\"session\":\"<token>\"}')
+send_text(sock, '{\"type\":\"login\",\"uid\":1,\"ticket\":\"<one-time-ticket>\"}')
 print(recv_text(sock))
 "
 ```
@@ -398,9 +399,7 @@ impl GameLogic for MyGame {
     }
     fn is_over(&self) -> bool { false }
     fn phase(&self) -> PhaseInfo { PhaseInfo { name: "playing".into(), active_player: None, awaiting: vec![], time_limit_ms: None } }
-    fn validate_session(&self, _uid: i64, _session: &str) -> bool { true }
-    // Hint: each PlayerInit carries `sessions: Vec<String>` — all non-expired
-    // tokens Lobby has for that uid. Accept any of them on login/reconnect.
+    // Game SDK consumes the one-time game ticket.
     fn min_players(&self) -> usize { 2 }
     fn max_players(&self) -> usize { 4 }
     fn game_name(&self) -> &'static str { "My Game" }
@@ -446,6 +445,7 @@ cargo build --release -p <name>
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | POST | `/api/register` | 无 | 注册；需 captcha + 强密码 |
+| POST | `/api/instances/:instance_id/ticket` | Bearer | 为本局成员签发一次性游戏票据 |
 | POST | `/api/login` | 无 | 登录；需 captcha，返回 session token |
 | POST | `/api/captcha/challenge` | 无 | 获取 PoW challenge |
 | GET | `/api/games` | 无 | 列出注册表中 enabled 的游戏 |

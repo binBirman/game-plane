@@ -5,9 +5,10 @@ use axum::http::request::Parts;
 
 use crate::http::error::ApiError;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CurrentUser {
     pub uid: i64,
+    pub token: String,
     #[allow(dead_code)]
     pub username: String,
     #[allow(dead_code)]
@@ -33,26 +34,18 @@ impl FromRequestParts<Arc<crate::state::AppState>> for CurrentUser {
             .ok_or(ApiError::InvalidCredentials)?
             .trim();
 
-        let row: Option<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT u.id, u.username, u.nickname, s.expires_at
+        let row: Option<(i64, String, String)> = sqlx::query_as(
+            "SELECT u.id, u.username, u.nickname
              FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.token = ?",
+             WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')",
         )
         .bind(token)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| ApiError::Internal(anyhow::Error::from(e)))?;
 
-        let (uid, username, nickname, expires_at) = row.ok_or(ApiError::InvalidCredentials)?;
+        let (uid, username, nickname) = row.ok_or(ApiError::InvalidCredentials)?;
 
-        // Lazy expiry check
-        if let Ok(exp) = chrono::NaiveDateTime::parse_from_str(&expires_at, "%Y-%m-%dT%H:%M:%S") {
-            let now = chrono::Utc::now().naive_utc();
-            if exp < now {
-                return Err(ApiError::InvalidCredentials);
-            }
-        }
-
-        Ok(CurrentUser { uid, username, nickname })
+        Ok(CurrentUser { token: token.to_owned(), uid, username, nickname })
     }
 }

@@ -1,7 +1,7 @@
 //! Game SDK: 通信骨架（无游戏逻辑）。
 //!
 //! 各游戏 crate 通过实现 [`GameLogic`] trait 并调用 [`run`] 启动。
-//! SDK 负责：stdin init 解析、WS 服务、session 校验、心跳、lifecycle 事件、
+//! SDK 负责：stdin init 解析、WS 服务、游戏票据校验、心跳、lifecycle 事件、
 //! 按 viewer 的 `snapshot()` 推送给各玩家。
 
 use std::collections::HashMap;
@@ -130,8 +130,6 @@ pub trait GameLogic: Send + Sync + 'static {
     /// 当前阶段。
     fn phase(&self) -> PhaseInfo;
 
-    /// 验证 `(uid, session)`。SDK 在 login / reconnect 时调用。
-    fn validate_session(&self, uid: i64, session: &str) -> bool;
 
     /// 游戏结束时的全局结果（写 DB / UI 展示）。
     fn result(&self) -> Value {
@@ -187,7 +185,8 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
 
     let logic = Arc::new(Mutex::new(L::new(&init.players, &config)));
     let registry: ConnRegistry = Arc::new(Mutex::new(HashMap::new()));
-    let sessions = Arc::new(SessionRegistry::new());
+    let sessions = Arc::new(Mutex::new(Tickets::default()));
+    let members: Vec<_> = init.players.iter().map(|p| p.uid).collect();
 
     let app = Router::new()
         .route("/ws", get(ws_handler::<L>))
@@ -222,25 +221,37 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
     }
 
     // Stdin cmd reader
+    use protocol::GameCommand;
     tokio::spawn(async move {
         let stdin = tokio::io::stdin();
         let mut reader = BufReader::new(stdin).lines();
         while let Ok(Some(line)) = reader.next_line().await {
-            if let Ok(evt) = serde_json::from_str::<LobbyEvent>(&line) {
+            if let Ok(evt) = serde_json::from_str::<GameCommand>(&line) {
                 match evt {
-                    LobbyEvent::Start => println!("{{\"event\":\"running\"}}"),
-                    LobbyEvent::Stop { reason } => {
+                    GameCommand::Start => println!("{{\"event\":\"running\"}}"),
+                    GameCommand::Stop { reason } => {
                         println!("{{\"event\":\"shutdown\"}}");
                         info!(reason, "stopping");
                         std::process::exit(0);
                     }
-                    LobbyEvent::AddSession { uid, session } => {
-                        sessions.add(uid, &session);
-                        info!(uid, "session added (pushed from lobby)");
+                    GameCommand::Grant { uid, ticket, expires_at, session_until, binding } => {
+                        if members.contains(&uid) {
+                            sessions.lock().await.add(ticket, Grant { uid, expires_at, session_until, binding });
+                        }
+                    }
+                    GameCommand::Revoke { uid, binding } => {
+                        let mut tickets = sessions.lock().await;
+                        tickets.revoke(uid, binding.as_deref());
+                        let mut live = registry.lock().await;
+                        if live.get(&uid).is_some_and(|c| binding.as_ref().map_or(true, |key| key == &c.binding)) {
+                            live.remove(&uid);
+                        }
                     }
                 }
             }
         }
+        // No control pipe means no further revocations can be received.
+        std::process::exit(0);
     });
 
     axum::serve(listener, app).await?;
@@ -249,27 +260,80 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
 
 // ─── internal ─────────────────────────────────────────────────────────
 
-/// Session registry that lobby can populate mid-game via stdin commands.
-/// Login is accepted if EITHER the game's `validate_session` says yes
-/// OR this registry contains the token (lobby-pushed sessions).
+struct Grant {
+    uid: i64,
+    expires_at: i64,
+    session_until: i64,
+    binding: String,
+}
+
 #[derive(Default)]
-pub struct SessionRegistry {
-    sessions: std::sync::Mutex<HashMap<i64, std::collections::HashSet<String>>>,
+struct Tickets(HashMap<String, Grant>);
+
+impl Tickets {
+    fn add(&mut self, key: String, grant: Grant) {
+        let now = chrono::Utc::now().timestamp();
+        self.0.retain(|_, g| g.expires_at > now);
+        self.0.insert(key, grant);
+    }
+
+    fn take(&mut self, uid: i64, key: &str) -> Option<Grant> {
+        let now = chrono::Utc::now().timestamp();
+        let grant = self.0.get(key)?;
+        if grant.uid != uid || grant.expires_at <= now || grant.session_until <= now {
+            return None;
+        }
+        self.0.remove(key)
+    }
+
+    fn revoke(&mut self, uid: i64, binding: Option<&str>) {
+        self.0.retain(|_, g| g.uid != uid || binding.is_some_and(|key| g.binding != key));
+    }
 }
 
-impl SessionRegistry {
-    pub fn new() -> Self { Self::default() }
-    pub fn add(&self, uid: i64, session: &str) {
-        let mut m = self.sessions.lock().expect("session registry poisoned");
-        m.entry(uid).or_default().insert(session.to_string());
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+
+    #[test]
+    fn ticket_expiry_and_session_expiry_are_independent() {
+        let now = chrono::Utc::now().timestamp();
+        let mut tickets = Tickets::default();
+        for (expiry, session) in [(now, now + 60), (now + 30, now)] {
+            tickets.add("key".into(), Grant {
+                uid: 7, binding: "a".into(), expires_at: expiry, session_until: session,
+            });
+            assert!(tickets.take(7, "key").is_none());
+        }
     }
-    pub fn contains(&self, uid: i64, session: &str) -> bool {
-        let m = self.sessions.lock().expect("session registry poisoned");
-        m.get(&uid).is_some_and(|s| s.contains(session))
+
+    #[test]
+    fn revoke_only_matching_device_then_entire_player() {
+        let mut tickets = Tickets::default();
+        let until = chrono::Utc::now().timestamp() + 30;
+        for (uid, key) in [(7, "a"), (7, "b"), (8, "c")] {
+            tickets.add(key.into(), Grant {
+                uid, binding: key.into(), expires_at: until, session_until: until,
+            });
+        }
+        tickets.revoke(7, Some("a"));
+        assert!(tickets.take(7, "a").is_none());
+        assert!(tickets.0.contains_key("b"));
+        tickets.revoke(7, None);
+        assert!(tickets.take(7, "b").is_none());
+        assert!(tickets.take(8, "c").is_some());
+        assert!(tickets.take(8, "c").is_none());
     }
 }
 
-type ConnRegistry = Arc<Mutex<HashMap<i64, mpsc::Sender<ServerMsg>>>>;
+struct Connection {
+    binding: String,
+    tx: mpsc::Sender<ServerMsg>,
+    // Dropping this sender cancels the old socket on reconnect or logout.
+    _cancel: tokio::sync::oneshot::Sender<()>,
+}
+
+type ConnRegistry = Arc<Mutex<HashMap<i64, Connection>>>;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
@@ -293,30 +357,13 @@ enum ServerMsg {
 #[serde(tag = "type")]
 enum ClientMsg {
     #[serde(rename = "login")]
-    Login { uid: i64, session: String },
+    Login { uid: i64, ticket: String },
     #[serde(rename = "reconnect")]
-    Reconnect { uid: i64, session: String },
+    Reconnect { uid: i64, ticket: String },
     #[serde(rename = "ping")]
     Ping,
     #[serde(rename = "game")]
     Game { data: Value },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "event")]
-enum LobbyEvent {
-    #[serde(rename = "start")]
-    Start,
-    #[serde(rename = "stop")]
-    Stop {
-        #[serde(default)]
-        reason: String,
-    },
-    /// Lobby pushes a freshly-created session token (e.g. user re-logged in
-    /// after the game started). Adds to the session registry; subsequent
-    /// login/reconnect with this token succeeds.
-    #[serde(rename = "add_session")]
-    AddSession { uid: i64, session: String },
 }
 
 async fn ws_handler<L: GameLogic>(
@@ -324,7 +371,7 @@ async fn ws_handler<L: GameLogic>(
     axum::extract::State((logic, registry, sessions)): axum::extract::State<(
         Arc<Mutex<L>>,
         ConnRegistry,
-        Arc<SessionRegistry>,
+        Arc<Mutex<Tickets>>,
     )>,
 ) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket::<L>(socket, logic, registry, sessions))
@@ -334,76 +381,44 @@ async fn handle_socket<L: GameLogic>(
     socket: WebSocket,
     logic: Arc<Mutex<L>>,
     registry: ConnRegistry,
-    sessions: Arc<SessionRegistry>,
+    sessions: Arc<Mutex<Tickets>>,
 ) {
     let (mut sender, mut receiver) = socket.split();
 
-    // First frame: login or reconnect
-    let mut uid: i64 = 0;
-    let mut authed = false;
-    while !authed {
-        match receiver.next().await {
-            Some(Ok(Message::Text(t))) => match serde_json::from_str::<ClientMsg>(&t) {
-                Ok(ClientMsg::Login { uid: u, session }) => {
-                    let from_logic = logic.lock().await.validate_session(u, &session);
-                    let from_registry = sessions.contains(u, &session);
-                    if from_logic || from_registry {
-                        uid = u;
-                        authed = true;
-                        logic.lock().await.on_player_login(u);
-                    } else {
-                        let _ = send_err(
-                            &mut sender,
-                            "INVALID_SESSION",
-                            "session not valid",
-                        )
-                        .await;
-                        return;
-                    }
-                }
-                Ok(ClientMsg::Reconnect { uid: u, session }) => {
-                    let from_logic = logic.lock().await.validate_session(u, &session);
-                    let from_registry = sessions.contains(u, &session);
-                    if from_logic || from_registry {
-                        uid = u;
-                        authed = true;
-                        logic.lock().await.on_player_login(u);
-                    } else {
-                        let _ = send_err(
-                            &mut sender,
-                            "INVALID_SESSION",
-                            "session not valid",
-                        )
-                        .await;
-                        return;
-                    }
-                }
-                _ => {
-                    let _ = send_err(
-                        &mut sender,
-                        "BAD_FRAME",
-                        "first frame must be login or reconnect",
-                    )
-                    .await;
-                    return;
-                }
-            },
-            _ => return,
+    let Some(Ok(Message::Text(text))) = receiver.next().await else { return };
+    let (uid, ticket) = match serde_json::from_str::<ClientMsg>(&text) {
+        Ok(ClientMsg::Login { uid, ticket } | ClientMsg::Reconnect { uid, ticket }) => (uid, ticket),
+        _ => {
+            let _ = send_err(&mut sender, "BAD_FRAME", "expected login or reconnect").await;
+            return;
         }
-    }
-
-    // Register this connection's outbound channel
+    };
     let (tx, mut rx) = mpsc::channel::<ServerMsg>(16);
-    {
-        let mut r = registry.lock().await;
-        if let Some(old) = r.insert(uid, tx.clone()) {
-            // Close previous connection by dropping its sender; old connection's send will fail.
-            drop(old);
-        }
+    let (cancel, mut revoked) = tokio::sync::oneshot::channel();
+    // The WS frame can arrive slightly before the corresponding stdin grant.
+    let mut tickets = sessions.lock().await;
+    for _ in 0..20 {
+        if tickets.0.contains_key(&ticket) { break; }
+        drop(tickets);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tickets = sessions.lock().await;
     }
+    let Some(grant) = tickets.take(uid, &ticket) else {
+        drop(tickets);
+        let _ = send_err(&mut sender, "INVALID_SESSION", "invalid game ticket").await;
+        return;
+    };
+    registry.lock().await.insert(uid, Connection {
+        binding: grant.binding, tx: tx.clone(), _cancel: cancel,
+    });
+    drop(tickets);
+    logic.lock().await.on_player_login(uid);
+    let lifetime = (grant.session_until - chrono::Utc::now().timestamp()).max(0) as u64;
+    let expiry = tokio::time::sleep(Duration::from_secs(lifetime));
+    tokio::pin!(expiry);
 
     if send_msg(&mut sender, &ServerMsg::LoginOk).await.is_err() {
-        cleanup(&registry, uid).await;
+        cleanup(&registry, uid, &tx).await;
         return;
     }
 
@@ -415,7 +430,7 @@ async fn handle_socket<L: GameLogic>(
         .await
         .is_err()
     {
-        cleanup(&registry, uid).await;
+        cleanup(&registry, uid, &tx).await;
         return;
     }
 
@@ -431,7 +446,16 @@ async fn handle_socket<L: GameLogic>(
 
     // Inbound loop
     let game_over = false;
-    while let Some(Ok(msg)) = receiver.next().await {
+    loop {
+        let msg = tokio::select! {
+            biased;
+            _ = &mut revoked => break,
+            _ = &mut expiry => break,
+            frame = receiver.next() => match frame {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            },
+        };
         match msg {
             Message::Text(t) => match serde_json::from_str::<ClientMsg>(&t) {
                 Ok(ClientMsg::Ping) => {
@@ -440,6 +464,8 @@ async fn handle_socket<L: GameLogic>(
                 Ok(ClientMsg::Game { data }) => {
                     let outcome = {
                         let mut g = logic.lock().await;
+                        if !matches!(revoked.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))
+                            || chrono::Utc::now().timestamp() >= grant.session_until { break; }
                         g.handle_action(uid, data)
                     };
                     match outcome {
@@ -494,14 +520,16 @@ async fn handle_socket<L: GameLogic>(
     // the pump here would race with `broadcast_snapshot` — the last
     // game-over snapshot is queued via `tx.send()` and can be lost if the
     // pump is killed before flushing it onto the wire.
+    cleanup(&registry, uid, &tx).await;
     drop(tx);
-    cleanup(&registry, uid).await;
     let _ = outbound.await;
 }
 
-async fn cleanup(registry: &ConnRegistry, uid: i64) {
+async fn cleanup(registry: &ConnRegistry, uid: i64, tx: &mpsc::Sender<ServerMsg>) {
     let mut r = registry.lock().await;
-    r.remove(&uid);
+    if r.get(&uid).is_some_and(|c| c.tx.same_channel(tx)) {
+        r.remove(&uid);
+    }
 }
 
 /// Emit `{"event":"finished","result":{"online":[...]}}` so the lobby can drop
@@ -526,7 +554,8 @@ async fn broadcast_snapshot<L: GameLogic>(
             .collect()
     };
     for (uid, snap) in pending {
-        if let Some(tx) = registry.lock().await.get(&uid) {
+        let target = registry.lock().await.get(&uid).map(|c| c.tx.clone());
+        if let Some(tx) = target {
             let _ = tx.send(ServerMsg::Snapshot { state: snap }).await;
         }
     }

@@ -134,7 +134,7 @@ Connection（短暂，一次连接）：
 - 每个 Player 最多绑定一个活跃 Connection；新连接 `bound` 会替换旧 Connection（关闭旧的）。
 - 断线只关 socket，不清 Player。
 - 重连验证成功后，新 Connection `bound` 到原 Player，并推送完整 `snapshot`。
-- **会话校验**：login/reconnect 提交的 `session` 必须与 Lobby 在 `LobbyInit.players[*].sessions` 中传入的某个 token 匹配（一个用户可能持有多个未过期 token —— 比如在另一个标签里重新登录过），否则 Game 返回 `error:INVALID_SESSION` 并关闭连接。Game 端按"任一匹配即可"校验。
+- **游戏鉴权** 自 0.5 起，大厅凭证仅用于 HTTP。游戏每次连接独立申请一次性票据。
 
 ### 1.4 Game 进程状态
 
@@ -180,6 +180,12 @@ Body: {"username":"alice","password":"secret123","nickname":"Alice","captcha":{"
 - 长度 ≥ 9 字符
 - 必须同时包含：数字、字母、非字母数字字符（特殊字符）
 - 不满足 → `400 WEAK_PASSWORD`，message 指出原因
+
+#### 游戏票据（0.5，破坏性变更）
+
+POST /api/instances/:instance_id/ticket 使用 Bearer 鉴权，无需请求体。仅 ready/running 的本局成员可申请。返回 200 {"ticket":"<64hex>","expires_at":1800000000}，UTC Unix 秒。有效期最多 30 秒，重连重新申请。错误沿用 INVALID_CREDENTIALS、NOT_IN_ROOM、INSTANCE_NOT_FOUND、INSTANCE_NOT_READY。
+
+仅目标实例 stdin 接收 {"cmd":"grant","uid":1,"ticket":"<64hex>","expires_at":1800000000,"session_until":1800003600,"binding":"<opaque>"}。binding 为实例内撤销标识，不能用于登录。票据只限握手，已连接玩家在 session_until 到期或收到 {"cmd":"revoke","uid":1,"binding":"<opaque>"} 时断开，未消费票据同时作废。退房时对该房间实例发送同一命令，binding 为 null 表示撤销该 UID 的所有授权。禁止转发大厅 token。旧版客户端与 SDK 须同步升级。
 
 #### 2.1.2 登录
 
@@ -292,7 +298,7 @@ Auth: Bearer <token>
 #### 2.2.1 初始化（stdin 首行）
 
 ```json
-{"room_id":1001,"game_type":"tictactoe","listen":"127.0.0.1:41001","players":[{"uid":1,"sessions":["<token-a>","<token-b>"]},{"uid":2,"sessions":["<token>"]}]}
+{"room_id":1001,"game_type":"tictactoe","listen":"127.0.0.1:41001","players":[{"uid":1},{"uid":2}]}
 ```
 
 字段见 `docs/protocol_spec.md` §1.3（PlayerInit）；`listen` 固定为 `127.0.0.1:<port>`（仅回环，Game 不对外暴露）。
@@ -336,16 +342,16 @@ Auth: Bearer <token>
 #### 2.3.1 Client → Game
 
 ```json
-{"type":"login","uid":1,"session":"<token>"}
-{"type":"reconnect","uid":1,"session":"<token>"}
+{"type":"login","uid":1,"ticket":"<ticket>"}
+{"type":"reconnect","uid":1,"ticket":"<ticket>"}
 {"type":"ping"}
 {"type":"game","data":{...}}
 ```
 
 | type | 说明 |
 | --- | --- |
-| login | 首次登录（连接后首条必须为 login 或 reconnect）；session 必须匹配 `LobbyInit.players[*].sessions` 中的任一 token |
-| reconnect | 断线重连，需之前登录过该局；session 校验同 login |
+| login | 首次登录（连接后首条必须为 login 或 reconnect）；ticket 必须匹配本实例、UID 且未过期未消费 |
+| reconnect | 断线重连，重新申请 ticket，校验同 login |
 | ping | 保活，Game 回 pong |
 | game | 游戏操作，data 由具体游戏定义 |
 
@@ -389,7 +395,7 @@ V1 客户端只连 Lobby 单一端口，由 Lobby 透明转发到 Game。
 转发行为：
 
 - Lobby **不解析 game 信封**，仅做传输层字节转发。
-- Session 校验由 Game 端进行（与 `LobbyInit.players[*].sessions` 列表**任一匹配**即可）；校验失败 → Game 发 `error:INVALID_SESSION` 并关闭连接。
+- 游戏 SDK 原子消费票据，失败返回 INVALID_SESSION 并关闭连接。
 - 断连：客户端 socket 关闭 → Lobby 关闭 Game 侧连接；Game 侧断开 → Lobby 关闭客户端连接。
 
 拓扑：
@@ -465,7 +471,7 @@ Client ──ws──► Lobby (:8192, 0.0.0.0) ──tcp/ws──► Game (:410
 
 | code | 类型 | 说明 |
 | --- | --- | --- |
-| INVALID_SESSION | error | session 与 LobbyInit 不匹配（Game 内验证失败） |
+| INVALID_SESSION | error | 游戏票据错误、已消费、已过期或已撤销 |
 | ALREADY_LOGGED_IN | error | 已登录后又收到 login/reconnect |
 | BAD_FRAME | error | 首帧不是 login/reconnect 或 JSON 解析失败 |
 | PLAYER_NOT_IN_GAME | game_error | 玩家不在此局中（保留） |
@@ -495,5 +501,5 @@ WS 失败：
 
 - 所有状态流转、事件顺序必须与 §1 一致；新增流转须同步更新本文件。
 - 错误码先于新功能定义：新接口必须复用 §3 已有编码，确需新增时追加到对应分组并登记 HTTP 状态。
-- WS `session` 字段必填；Game 校验失败统一返回 `error:INVALID_SESSION`。
+- WS `ticket` 字段必填；Game 校验失败统一返回 `error:INVALID_SESSION`。
 - `ws_url` 必含 `instance_id`；客户端无须感知 Game 实际端口。
