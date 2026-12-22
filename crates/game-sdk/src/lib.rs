@@ -255,7 +255,7 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
                         let mut tickets = sessions.lock().await;
                         tickets.revoke(uid, binding.as_deref());
                         let mut live = registry.lock().await;
-                        if live.get(&uid).is_some_and(|c| binding.as_ref().map_or(true, |key| key == &c.binding)) {
+                        if live.get(&uid).is_some_and(|c| binding.is_none() || binding.as_ref() == Some(&c.binding)) {
                             live.remove(&uid);
                         }
                     }
@@ -380,13 +380,11 @@ enum ClientMsg {
     Game { data: Value },
 }
 
+type WsState<L> = (Arc<Mutex<L>>, ConnRegistry, Arc<Mutex<Tickets>>);
+
 async fn ws_handler<L: GameLogic>(
     ws: WebSocketUpgrade,
-    axum::extract::State((logic, registry, sessions)): axum::extract::State<(
-        Arc<Mutex<L>>,
-        ConnRegistry,
-        Arc<Mutex<Tickets>>,
-    )>,
+    axum::extract::State((logic, registry, sessions)): axum::extract::State<WsState<L>>,
 ) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket::<L>(socket, logic, registry, sessions))
 }

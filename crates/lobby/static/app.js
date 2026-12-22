@@ -108,6 +108,13 @@
         render();
     }
 
+    function responseError(status, text) {
+        let error;
+        try { error = JSON.parse(text).error; } catch {}
+        if (error?.code === "ROOM_NOT_FOUND") return new Error("房间不存在或已关闭");
+        return new Error(status+" "+(error?.message || text));
+    }
+
     async function api(path, body) {
         const headers = { "Content-Type": "application/json" };
         if (state.token) headers["Authorization"] = "Bearer " + state.token;
@@ -117,11 +124,7 @@
             body: JSON.stringify(body || {}),
         });
         const text = await res.text();
-        if (!res.ok) {
-            let msg = text;
-            try { msg = JSON.parse(text).error?.message || msg; } catch {}
-            throw new Error(`${res.status} ${msg}`);
-        }
+        if (!res.ok) throw responseError(res.status, text);
         return JSON.parse(text);
     }
 
@@ -130,11 +133,7 @@
         if (state.token) headers["Authorization"] = "Bearer " + state.token;
         const res = await fetch(path, { headers });
         const text = await res.text();
-        if (!res.ok) {
-            let msg = text;
-            try { msg = JSON.parse(text).error?.message || msg; } catch {}
-            throw new Error(`${res.status} ${msg}`);
-        }
+        if (!res.ok) throw responseError(res.status, text);
         return JSON.parse(text);
     }
 
@@ -529,17 +528,156 @@
         refresh=setInterval(()=>{if(!document.hidden)load()},6000);
         await load();
     }
-    async function createRoom(g,config={},dlg){
+    let social = null, socialTimer, socialSeq = 0;
+    async function syncFriends() {
+        const seq = ++socialSeq;
+        const data = await apiGet("/api/friends");
+        if (seq !== socialSeq || !state.token) return;
+        const changed = JSON.stringify(social) !== JSON.stringify(data);
+        social = data;
+        const count = data.requests.filter(r => r.incoming).length + data.invites.length;
+        const nav = $('[data-nav="friends"]');
+        nav.replaceChildren("好友");
+        if (count) nav.append(el("span",{class:"friend-count"},String(count)));
+        if (changed && location.hash === "#friends") drawFriends();
+    }
+
+    async function friendAction(action, uid, room_id) {
+        try {
+            await api("/api/friends",{action,uid,room_id});
+            if (action === "invite") toast("已邀请，2 分钟内有效","ok");
+            if (action === "request") toast("已发送好友申请","ok");
+            await syncFriends();
+            if (location.hash.startsWith("#room/")) await pollRoom(state.currentRoomId);
+        } catch (e) { fail(e); }
+    }
+
+    function seatFriend(p, rid) {
+        if (!social) return null;
+        if (social.friends.some(f => f.uid === p.uid)) return el("small",{class:"friend-tag"},"已是好友");
+        const req = social.requests.find(f => f.uid === p.uid);
+        if (!req) return button("＋ 加好友",()=>friendAction("request",p.uid,rid));
+        return req.incoming ? button("接受申请",()=>friendAction("accept",p.uid),"primary")
+                            : button("撤销申请",()=>friendAction("cancel",p.uid));
+    }
+
+    async function joinFriend(id) {
+        try {
+            await api("/api/rooms/"+id+"/join",{});
+            go("room/"+id);
+        } catch(e) { fail(e); syncFriends().catch(fail); }
+    }
+
+    function inviteFromRoom(room) {
+        const box = popup("邀请好友 · #"+room.room_id);
+        const available = social.friends.filter(f=>f.status==="idle" && !room.players.some(p=>p.uid===f.uid));
+        if (!available.length) box.append(el("p",{class:"muted"},"暂时没有空闲的好友"));
+        for (const f of available) {
+            box.append(el("div",{class:"friend-row"},[
+                el("strong",{class:"friend-info"},f.nickname+" #"+f.uid),
+                button("邀请",()=>{
+                    box.closest("dialog").close();
+                    friendAction("invite",f.uid,room.room_id);
+                },"primary")
+            ]));
+        }
+    }
+
+    function renderFriends() {
+        const input = el("input",{type:"search",inputmode:"numeric",placeholder:"输入好友 UID","aria-label":"好友 UID"});
+        const result = el("div",{"aria-live":"polite"});
+        const form = el("form",{class:"friend-search"},[input,el("button",{type:"submit",class:"primary"},"搜索")]);
+        const lists = el("div",{id:"friend-lists"});
+        let seq = 0;
+        input.oninput = () => { ++seq; result.replaceChildren(); };
+        form.onsubmit = async event => {
+            event.preventDefault();
+            const current = ++seq;
+            const raw = input.value.trim(), uid = Number(raw);
+            if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(uid)) {
+                result.textContent = "请输入正确的 UID";
+                return;
+            }
+            if (uid === state.uid) { result.textContent = "这是你自己的 UID"; return; }
+            result.textContent = "搜索中…";
+            try {
+                const [user] = await Promise.all([apiGet("/api/friends/"+uid),syncFriends()]);
+                if (current !== seq) return;
+                if (!user) { result.textContent = "未找到该用户"; return; }
+                result.replaceChildren(el("div",{class:"friend-row"},[
+                    el("strong",{class:"friend-info"},user.nickname+" #"+user.uid),
+                    el("div",{id:"friend-match","data-uid":uid})
+                ]));
+                drawFriends();
+            } catch (e) { if (current === seq) result.textContent = e.message; }
+        };
+        page().replaceChildren(el("div",{class:"page-line"},[
+            el("h1",{},"好友"),el("span",{class:"muted"},"我的 UID · "+state.uid)
+        ]),el("section",{class:"card friend-search-card"},[form,result]),lists);
+        if (social) drawFriends();
+        else lists.textContent = "正在加载好友…";
+    }
+
+    function drawFriends() {
+        const lists = $("#friend-lists");
+        if (!lists || !social) return;
+        const {friends,requests,invites,rooms} = social;
+        const nodes = [];
+        const match = $("#friend-match");
+        if (match) {
+            const uid = Number(match.dataset.uid);
+            const pending = requests.find(r=>r.uid===uid);
+            if (friends.some(f=>f.uid===uid)) match.textContent = "已是好友";
+            else if (pending) match.textContent = pending.incoming ? "对方已申请" : "已发送申请";
+            else match.replaceChildren(button("＋ 添加好友",()=>friendAction("request",uid),"primary"));
+        }
+        function group(title,rows) {
+            if (rows.length) nodes.push(el("section",{class:"card friend-group"},[el("h2",{},title),...rows]));
+        }
+        function row(f,detail,...actions) {
+            return el("div",{class:"friend-row"},[
+                el("div",{class:"friend-info"},[el("strong",{},f.nickname),el("small",{class:"muted"}," #"+f.uid),
+                    el("div",{class:"muted"},detail)]),...actions]);
+        }
+        group("房间邀请",invites.map(i=>row(i,i.title+" · #"+i.room_id+" · "+i.count+"/"+i.max+" 人",
+            button("忽略",()=>friendAction("ignore",i.uid,i.room_id)),
+            button("加入房间",()=>joinFriend(i.room_id),"primary"))));
+        group("收到的申请",requests.filter(r=>r.incoming).map(r=>
+            row(r,"想加你为好友",button("拒绝",()=>friendAction("decline",r.uid)),button("同意",()=>friendAction("accept",r.uid),"primary"))));
+        group("发出的申请",requests.filter(r=>!r.incoming).map(r=>
+            row(r,"等待对方同意",button("撤销申请",()=>friendAction("cancel",r.uid)))));
+        const labels = {idle:"空闲",playing:"游戏中",waiting:"等待开局",offline:"离线"};
+        group("我的好友 · "+friends.length,friends.map(f=>{
+            const invite = () => {
+                if (rooms.length === 1) return friendAction("invite",f.uid,rooms[0].room_id);
+                const box = popup("邀请到房间");
+                for (const r of rooms) box.append(button(r.title+" · #"+r.room_id,()=>{
+                    box.closest("dialog").close();
+                    friendAction("invite",f.uid,r.room_id);
+                }));
+            };
+            return row(f,[el("span",{class:"presence "+f.status}),labels[f.status],f.title?" · "+f.title:""],
+                f.room_id ? button("加入房间",()=>joinFriend(f.room_id),"primary") : null,
+                f.status==="idle" && rooms.length ? button("邀请",invite,"primary") : null,
+                button("删除",()=>{if(confirm("删除好友 "+f.nickname+" 吗？"))friendAction("remove",f.uid)}));
+        }));
+        if (!friends.length) nodes.push(el("section",{class:"card"},"还没有好友。搜索 UID 或在房间内添加好友。"));
+        lists.replaceChildren(...nodes);
+    }
+
+    async function createRoom(g,config={},dlg,friends_only=false){
         try{
-            const r=await api("/api/rooms",{game_type:g.type,config});
+            const r=await api("/api/rooms",{game_type:g.type,config,friends_only});
             dlg?.close();
             go("room/"+r.room_id);
         }catch(e){fail(e)}
     }
     function configure(g){
-        if(!g.settings?.length)return createRoom(g);
+        if(!g.settings?.length && !social?.friends.length)return createRoom(g);
         const box=popup(g.name),config={};
-        for(const f of g.settings){
+        const visibility=el("select",{},[el("option",{value:"public"},"公开房间"),el("option",{value:"friends"},"好友房 · 仅房主的好友可加入")]);
+        if(social?.friends.length) box.append(el("label",{},["房间类型",visibility]));
+        for(const f of g.settings||[]){
             config[f.key]=f.default;
             const line=el("label",{},f.label);
             if(f.type==="radio"){
@@ -551,12 +689,12 @@
             }else line.append(el("input",{type:"checkbox",checked:f.default,onchange:e=>config[f.key]=e.target.checked}));
             box.append(line);
         }
-        box.append(button("查看规则",()=>rules(g)),button("创建房间",()=>createRoom(g,config,box.closest("dialog")),"primary"));
+        box.append(button("查看规则",()=>rules(g)),button("创建房间",()=>createRoom(g,config,box.closest("dialog"),visibility.value==="friends"),"primary"));
     }
     async function renderCreate(){
         const shelf=el("div",{class:"shelf"});
         page().replaceChildren(button("← 返回大厅",()=>go("lobby")),el("h1",{},"选择游戏"),shelf);
-        const games=await catalog();
+        const [games]=await Promise.all([catalog(),syncFriends()]);
         if(!games.length)shelf.textContent="暂时没有可用游戏";
         for(const g of games){
             const cover=button("",()=>configure(g),"poster");
@@ -612,6 +750,7 @@
                 el("div", { class: "info" }, [
                     el("div", {}, [
                         el("strong", {}, `#${r.room_id}`),
+                        r.friends_only ? el("span",{class:"friend-tag"},"好友房") : null,
                         " ",
                         el("span", { class: "game-icon game-icon--" + (meta.icon||"generic") + " room-list-icon", "aria-hidden": "true" }),
                         " ",
@@ -723,7 +862,6 @@
                 el("span", { class: "muted", style: "font-size:11px" }, "live"),
             ]),
         ]);
-        header.append(button("游戏规则",()=>roomRules(roomId)));
         app.appendChild(header);
 
         const wrap = el("div", { id: "room-detail", class: "room-detail" });
@@ -735,6 +873,7 @@
             if(location.hash!=="#room/"+roomId)return;
             const pkg=await apiGet("/api/rooms/"+roomId+"/package");
             if(location.hash!=="#room/"+roomId)return;
+            header.append(button("游戏规则",()=>roomRules(roomId)));
             state.knownGames.set(r.game_type,pkg.game);
             state.roomCache.set(roomId, r);
             saveRoomCacheToStorage();
@@ -807,6 +946,7 @@
             el("div", { class: "room-banner-text" }, [
                 el("div", { class: "room-banner-name" }, [
                     el("strong", {}, meta.name || r.game_type),
+                    r.friends_only ? el("span",{class:"friend-tag"},"好友房") : null,
                     r.variant ? el("span", { class: "variant-tag" }, " · " + r.variant) : null,
                 ]),
                 el("div", { class: "room-banner-desc muted" }, meta.description || ""),
@@ -851,6 +991,7 @@
                         isMe ? el("span", { class: "self-tag" }, "你") : null,
                         isH ? el("span", { class: "host-tag" }, "房主") : null,
                     ]),
+                    inRoom && !isMe && !p.bot ? seatFriend(p,r.room_id) : null,
                     p.bot && canManageBots ? button("移除机器人",()=>changeBot(s,false)) :
                     el("div", { class: "seat-uid muted" }, p.bot?"电脑玩家":"#" + p.uid),
                 ]));
@@ -927,6 +1068,8 @@
         // Waiting — in room: leave button (everyone), start button (host only)
         if (r.status === "Waiting" && inRoom) {
             if (isHost) {
+                if (r.players.length < maxP && social?.friends.length)
+                    btns.append(button("邀请好友",()=>inviteFromRoom(r)));
                 const ready = r.players.length >= minP;
                 btns.appendChild(el("button", {
                     class: "primary",
@@ -1116,6 +1259,13 @@
             location.hash = "#login"; return;
         }
 
+        clearInterval(socialTimer);
+        ++socialSeq;
+        if (!state.token) social = null;
+        else {
+            if (m[1] !== "create") syncFriends().catch(e=>{if(location.hash==="#friends")fail(e)});
+            socialTimer = setInterval(()=>syncFriends().catch(()=>{}),10000);
+        }
         clearInterval(refresh);
         stopRoomPolling();
         socket?.close();socket=null;window.onmessage=null;
@@ -1129,7 +1279,7 @@
           case "lobby":renderLobby().catch(fail);break;
           case "profile":renderProfile().catch(fail);break;
           case "create":renderCreate().catch(fail);break;
-          case "friends":page().append(el("h1",{},"好友"),el("section",{class:"card"},"好友功能正在开发中"));break;
+          case "friends":renderFriends();break;
           case "room":case "game":
             if(!m[2])return go("lobby");
             (m[1]==="room"?renderRoom:renderGame)(Number(m[2])).catch(fail);

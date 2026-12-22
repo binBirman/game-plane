@@ -14,7 +14,6 @@ fn err_kind(e: &RuleError) -> &'static str {
         RuleError::Unknown => "Unknown",
         RuleError::NotFirstPlayer => "NotFirstPlayer",
         RuleError::AlreadyActed => "AlreadyActed",
-        RuleError::NotEnoughPlayers => "NotEnoughPlayers",
     }
 }
 
@@ -26,7 +25,6 @@ pub enum RuleError {
     OutOfRange,
     NotFirstPlayer,
     AlreadyActed,
-    NotEnoughPlayers,
     Unknown,
 }
 
@@ -42,7 +40,6 @@ impl std::fmt::Display for RuleError {
             RuleError::OutOfRange => write!(f, "value out of range"),
             RuleError::NotFirstPlayer => write!(f, "only the first player may submit the posterior prediction"),
             RuleError::AlreadyActed => write!(f, "you have already acted in this phase; cannot change"),
-            RuleError::NotEnoughPlayers => write!(f, "not enough players"),
             RuleError::Unknown => write!(f, "unknown error"),
         }
     }

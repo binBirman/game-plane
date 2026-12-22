@@ -1,4 +1,4 @@
-"""Run with python -B tools/test_game_package.py [dist/gameplane-0.7.0]."""
+"""Run with python -B tools/test_game_package.py [dist/gameplane-0.8.0]."""
 from io import BytesIO
 import json
 from pathlib import Path

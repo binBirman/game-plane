@@ -2,16 +2,6 @@
 // output is exactly the JSON shape the lobby expects.
 use serde_json::Value;
 
-fn stderr_snapshot() -> String {
-    use std::io::Write;
-    let mut buf = std::io::Cursor::new(Vec::<u8>::new());
-    // ... we can't actually capture stderr from this test, so just
-    // validate the macro by emitting into a Serializable sink and
-    // comparing the JSON structure.
-    let _ = buf;
-    String::new()
-}
-
 #[derive(serde::Deserialize)]
 struct Entry {
     ts: String,
@@ -24,7 +14,6 @@ struct Entry {
 
 #[test]
 fn macro_produces_schema_conforming_json() {
-    use game_sdk::game_log;
     // We can't easily capture stderr from a unit test, so emit into a
     // serde_json::Value directly via the same path the macro uses.
     let mut fields = serde_json::Map::new();
@@ -39,6 +28,7 @@ fn macro_produces_schema_conforming_json() {
     };
     let s = serde_json::to_string(&entry).unwrap();
     let parsed: Entry = serde_json::from_str(&s).unwrap();
+    assert_eq!(parsed.ts, entry.ts);
     assert_eq!(parsed.level, "info");
     assert_eq!(parsed.target, "take_your_position::rules");
     assert_eq!(parsed.message, "apply_posterior accepted");
@@ -64,9 +54,6 @@ fn level_serializes_as_lowercase() {
 }
 
 #[test]
-#[ignore] // This test actually writes to stderr; run with `cargo test -- --ignored`
 fn macro_emits_to_stderr() {
-    // Have to call this from outside the test process so we can actually
-    // capture stderr. Just here for documentation.
-    let _ = stderr_snapshot();
+    game_sdk::game_log!(info, "smoke test", uid = 42);
 }

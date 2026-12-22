@@ -20,6 +20,7 @@ fn parse(line: &str) -> Result<GameLogEntry, String> {
 fn parses_basic_info_log() {
     let line = r#"{"ts":"2026-08-17T06:18:01.123456Z","level":"info","target":"take_your_position::rules","message":"apply_posterior accepted","fields":{"uid":42,"rank_count":5}}"#;
     let entry = parse(line).expect("must parse");
+    assert_eq!(entry.ts, "2026-08-17T06:18:01.123456Z");
     assert_eq!(entry.level, "info");
     assert_eq!(entry.target, "take_your_position::rules");
     assert_eq!(entry.message, "apply_posterior accepted");

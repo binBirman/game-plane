@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::card::Card;
-
 /// Server-originated events emitted into `pending_events` inside snapshots,
 /// and into the per-viewer hand field. These are *informational only* —
 /// the SDK only ships `snapshot` frames to clients, so the frontend

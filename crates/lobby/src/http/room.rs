@@ -12,6 +12,8 @@ use crate::state::SharedState;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateReq {
+    #[serde(default)]
+    pub friends_only: bool,
     pub game_type: String,
     #[serde(default)]
     pub variant: Option<String>,
@@ -38,6 +40,7 @@ pub struct PlayerInfo {
 
 #[derive(Debug, Serialize)]
 pub struct RoomInfo {
+    pub friends_only: bool,
     pub room_id: i64,
     pub game_type: String,
     pub host_uid: i64,
@@ -97,16 +100,21 @@ pub async fn create(
             )));
         }
 
-        let mut tx = state.db.begin().await.map_err(|e| ApiError::Internal(e.into()))?;
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| ApiError::Internal(e.into()))?;
 
+        if req.friends_only && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM friends WHERE uid=?)")
+            .bind(user.uid).fetch_one(&mut *tx).await? {
+            return Err(ApiError::InvalidParams("添加好友后可创建好友房".into()));
+        }
         let row: (i64,) = sqlx::query_as(
-            "INSERT INTO rooms (game_type, host_uid, status, variant, config, timer_preset) VALUES (?, ?, 'Waiting', ?, ?, ?) RETURNING room_id",
+            "INSERT INTO rooms (game_type, host_uid, status, variant, config, timer_preset, friends_only) VALUES (?, ?, 'Waiting', ?, ?, ?, ?) RETURNING room_id",
         )
         .bind(&req.game_type)
         .bind(user.uid)
         .bind(&req.variant)
         .bind(&config_str)
         .bind(&timer_preset)
+        .bind(req.friends_only)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
@@ -136,22 +144,24 @@ pub async fn create(
 
 pub async fn get(
     State(state): State<SharedState>,
-    _user: CurrentUser,
+    user: CurrentUser,
     Path(room_id): Path<i64>,
 ) -> Result<Json<RoomInfo>, ApiError> {
     let span = tracing::info_span!("room.get", room_id);
     let db = state.db.clone();
 
     async move {
-        let row: Option<(String, i64, String, Option<String>, String)> = sqlx::query_as(
-            "SELECT game_type, host_uid, status, variant, timer_preset FROM rooms WHERE room_id = ?",
+        let row: Option<(String, i64, String, Option<String>, String, bool)> = sqlx::query_as(
+            "SELECT game_type, host_uid, status, variant, timer_preset, friends_only FROM rooms
+             WHERE room_id = ? AND (NOT friends_only OR room_id IN (SELECT room_id FROM room_access WHERE uid=?))",
         )
         .bind(room_id)
+        .bind(user.uid)
         .fetch_optional(&db)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
 
-        let (game_type, host_uid, status, variant, timer_preset) =
+        let (game_type, host_uid, status, variant, timer_preset, friends_only) =
             row.ok_or(ApiError::RoomNotFound)?;
         // Room-page heartbeat: whoever is viewing this room keeps it alive.
         let _ = sqlx::query("UPDATE rooms SET last_active_at = datetime('now') WHERE room_id = ?")
@@ -182,6 +192,7 @@ pub async fn get(
         .map_err(|e| ApiError::Internal(e.into()))?;
 
         Ok(Json(RoomInfo {
+            friends_only,
             room_id,
             game_type,
             host_uid,
@@ -206,16 +217,18 @@ pub async fn join(
     let span = tracing::info_span!("room.join", room_id, uid = user.uid);
 
     async move {
-        let mut tx = state.db.begin().await.map_err(|e| ApiError::Internal(e.into()))?;
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| ApiError::Internal(e.into()))?;
 
-        let row: Option<(String, i64, String, Option<String>, String)> = sqlx::query_as(
-            "SELECT game_type, host_uid, status, variant, timer_preset FROM rooms WHERE room_id = ?",
+        let row: Option<(String, i64, String, Option<String>, String, bool)> = sqlx::query_as(
+            "SELECT game_type, host_uid, status, variant, timer_preset, friends_only FROM rooms
+             WHERE room_id = ? AND (NOT friends_only OR room_id IN (SELECT room_id FROM room_access WHERE uid=?))",
         )
         .bind(room_id)
+        .bind(user.uid)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-        let (game_type, host_uid, status, variant, timer_preset) = row.ok_or(ApiError::RoomNotFound)?;
+        let (game_type, host_uid, status, variant, timer_preset, friends_only) = row.ok_or(ApiError::RoomNotFound)?;
 
         if status != "Waiting" {
             return Err(ApiError::RoomNotWaiting);
@@ -275,6 +288,7 @@ pub async fn join(
         let timer_preset_opt: Option<String> =
             if game_type == "take_your_position" { Some(timer_preset) } else { None };
         Ok(Json(RoomInfo {
+            friends_only,
             room_id,
             game_type,
             host_uid,
@@ -299,17 +313,18 @@ pub async fn leave(
     let span = tracing::info_span!("room.leave", room_id, uid = user.uid);
 
     async move {
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
         // Pull host_uid up front — we need it to decide whether to promote.
         let host_uid: i64 = sqlx::query_scalar("SELECT host_uid FROM rooms WHERE room_id = ?")
             .bind(room_id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;
 
         let affected = sqlx::query("DELETE FROM room_players WHERE room_id = ? AND uid = ?")
             .bind(room_id)
             .bind(user.uid)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;
 
@@ -326,14 +341,14 @@ pub async fn leave(
              ORDER BY joined_at ASC, seat ASC LIMIT 1",
         )
         .bind(room_id)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
 
         if remaining.is_empty() {
             sqlx::query("UPDATE rooms SET status='Destroyed' WHERE room_id = ?")
                 .bind(room_id)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| ApiError::Internal(e.into()))?;
         } else if host_uid == user.uid {
@@ -341,12 +356,13 @@ pub async fn leave(
             sqlx::query("UPDATE rooms SET host_uid = ? WHERE room_id = ?")
                 .bind(new_host)
                 .bind(room_id)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| ApiError::Internal(e.into()))?;
             tracing::info!(room_id, old_host = user.uid, new_host, "host promoted");
         }
 
+        tx.commit().await?;
         Ok(Json(serde_json::json!({"ok": true})))
     }
     .instrument(span)
@@ -364,8 +380,6 @@ struct RoomRowStart {
     game_type: String,
     host_uid: i64,
     status: String,
-    #[allow(dead_code)]
-    variant: Option<String>,
     config: Option<String>,
     timer_preset: String,
 }
@@ -387,14 +401,14 @@ pub async fn start(
     let span = tracing::info_span!("room.start", room_id, uid = user.uid);
 
     async move {
-        let row: Option<(String, i64, String, Option<String>, Option<String>, String)> = sqlx::query_as(
-            "SELECT game_type, host_uid, status, variant, config, timer_preset FROM rooms WHERE room_id = ?",
+        let row: Option<RoomRowStart> = sqlx::query_as(
+            "SELECT game_type, host_uid, status, config, timer_preset FROM rooms WHERE room_id = ?",
         )
         .bind(room_id)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-        let (game_type, host_uid, status, _variant, config_str, timer_preset) =
+        let RoomRowStart { game_type, host_uid, status, config: config_str, timer_preset } =
             row.ok_or(ApiError::RoomNotFound)?;
 
         if host_uid != user.uid {
@@ -439,7 +453,7 @@ pub async fn start(
             }
         }
 
-        let mut tx=state.db.begin().await?;
+        let mut tx=state.db.begin_with("BEGIN IMMEDIATE").await?;
         let rows: Vec<_> = sqlx::query_scalar::<_, i64>(
             "SELECT uid FROM occupied_seats WHERE room_id = ? ORDER BY seat",
         )
@@ -507,17 +521,21 @@ pub struct ListResp {
 
 pub async fn list(
     State(state): State<SharedState>,
-    _user: CurrentUser,
+    user: CurrentUser,
 ) -> Result<Json<ListResp>, ApiError> {
-    let rows: Vec<(i64, String, i64, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT room_id, game_type, host_uid, status, variant, timer_preset FROM rooms WHERE status IN ('Waiting', 'Running') ORDER BY room_id DESC",
+    type RoomRow = (i64, String, i64, String, Option<String>, String, bool);
+    let rows: Vec<RoomRow> = sqlx::query_as(
+        "SELECT room_id, game_type, host_uid, status, variant, timer_preset, friends_only FROM rooms
+         WHERE status IN ('Waiting', 'Running') AND (NOT friends_only OR room_id IN (SELECT room_id FROM room_access WHERE uid=?))
+         ORDER BY room_id DESC",
     )
+    .bind(user.uid)
     .fetch_all(&state.db)
     .await
     .map_err(|e| ApiError::Internal(e.into()))?;
 
     let mut rooms = Vec::with_capacity(rows.len());
-    for (room_id, game_type, host_uid, status, variant, timer_preset) in rows {
+    for (room_id, game_type, host_uid, status, variant, timer_preset, friends_only) in rows {
         let players: Vec<(i64, String, i32)> = sqlx::query_as(
             "SELECT uid,nickname,seat FROM occupied_seats WHERE room_id=? ORDER BY seat",
         )
@@ -530,6 +548,7 @@ pub async fn list(
             if game_type == "take_your_position" { Some(timer_preset) } else { None };
         let (min_players, max_players) = (Some(entry.min_players),Some(entry.max_players));
         rooms.push(RoomInfo {
+            friends_only,
             room_id,
             game_type,
             host_uid,
@@ -558,7 +577,7 @@ pub async fn games(State(state): State<SharedState>) -> Result<Json<GamesResp>, 
 #[derive(Deserialize)]
 pub struct BotRequest { seat:i32, add:bool }
 pub async fn bot(State(s):State<SharedState>,Path(id):Path<i64>,user:CurrentUser,Json(p):Json<BotRequest>)->Result<Json<serde_json::Value>,ApiError>{
-    let mut tx=s.db.begin().await?;
+    let mut tx=s.db.begin_with("BEGIN IMMEDIATE").await?;
     let (host,status,limit,max):(i64,String,i32,i32)=sqlx::query_as(
         "SELECT r.host_uid,r.status,COALESCE(json_extract(p.meta,'$.max_bots'),0),json_extract(p.meta,'$.max_players')
          FROM rooms r JOIN room_versions v USING(room_id) JOIN packages p ON p.id=v.game AND p.version=v.version WHERE r.room_id=?")

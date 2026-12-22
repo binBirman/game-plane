@@ -143,7 +143,7 @@ impl GameLogic for TakeYourPosition {
                 .table
                 .iter()
                 .map(|(uid, card)| {
-                    (uid.clone(), Some(json!({
+                    (*uid, Some(json!({
                         "s": card.suit.as_code(),
                         "r": card.rank.as_code(),
                         "hidden": false,
@@ -374,7 +374,7 @@ impl TakeYourPosition {
                 }
             }
             Phase::Play => {
-                for (i, p) in self.state.players.iter().enumerate() {
+                for p in &self.state.players {
                     if p.committed_card.is_none() {
                         out.push(p.uid);
                     }
@@ -478,16 +478,5 @@ impl TakeYourPosition {
             .iter()
             .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
             .collect()
-    }
-}
-
-// Helper trait method on GameState so the snapshot can be safely emitted
-// even for the post-game Empty seat.
-trait GameStateExt {
-    fn uid_of_seat_safe(&self, seat: usize) -> Option<i64>;
-}
-impl GameStateExt for GameState {
-    fn uid_of_seat_safe(&self, seat: usize) -> Option<i64> {
-        self.players.get(seat).map(|p| p.uid)
     }
 }

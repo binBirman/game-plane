@@ -6,6 +6,11 @@ const SCHEMA: &str = include_str!("schema.sql");
 pub async fn run(pool: &SqlitePool) -> Result<()> {
     sqlx::query(SCHEMA).execute(pool).await?;
 
+    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pragma_table_info('rooms') WHERE name='friends_only')")
+        .fetch_one(pool).await? {
+        sqlx::query("ALTER TABLE rooms ADD COLUMN friends_only INTEGER NOT NULL DEFAULT 0").execute(pool).await?;
+    }
+
     // Idempotent additive migrations for pre-V1.1 schemas.
     let _ = sqlx::query("ALTER TABLE rooms ADD COLUMN variant TEXT")
         .execute(pool)

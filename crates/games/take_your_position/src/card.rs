@@ -15,25 +15,8 @@ pub enum Suit {
 }
 
 impl Suit {
-    pub fn from_code(c: u8) -> Self {
-        match c {
-            0 => Suit::Spade,
-            1 => Suit::Heart,
-            2 => Suit::Diamond,
-            3 => Suit::Club,
-            _ => Suit::Spade,
-        }
-    }
     pub fn as_code(&self) -> u8 {
         *self as u8
-    }
-    pub fn glyph(&self) -> &'static str {
-        match self {
-            Suit::Spade => "♠",
-            Suit::Heart => "♥",
-            Suit::Diamond => "♦",
-            Suit::Club => "♣",
-        }
     }
 }
 
@@ -75,23 +58,6 @@ impl Rank {
     }
     pub fn as_code(&self) -> u8 {
         *self as u8
-    }
-    pub fn text(&self) -> &'static str {
-        match self {
-            Rank::A => "A",
-            Rank::Two => "2",
-            Rank::Three => "3",
-            Rank::Four => "4",
-            Rank::Five => "5",
-            Rank::Six => "6",
-            Rank::Seven => "7",
-            Rank::Eight => "8",
-            Rank::Nine => "9",
-            Rank::Ten => "10",
-            Rank::J => "J",
-            Rank::Q => "Q",
-            Rank::K => "K",
-        }
     }
 }
 

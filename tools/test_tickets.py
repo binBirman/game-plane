@@ -19,13 +19,61 @@ HOST = "127.0.0.1"
 http = build_opener(ProxyHandler({}))
 
 
+def check_friends(api, a, b, outsider):
+    def social(token):
+        return api("friends", token, read=True)
+
+    def action(token, op, uid, room=None, error=None):
+        api("friends", token, dict(action=op, uid=uid, room_id=room), error)
+
+    private = dict(game_type="tictactoe", friends_only=True)
+    api("rooms", a, private, "INVALID_PARAMS")
+    rid = api("rooms", a, dict(game_type="tictactoe"))["room_id"]
+    action(a, "request", 2, rid, "INVALID_PARAMS")
+    api(f"rooms/{rid}/join", b)
+    for op in ("cancel", "decline", "accept"):
+        action(a, "request", 2, rid)
+        assert social(b)["requests"][0]["incoming"]
+        action(a, "accept", 2, error="INVALID_PARAMS")
+        if op == "cancel":
+            action(a, op, 2)
+        else:
+            action(b, op, 1)
+    for token in (a, b):
+        api(f"rooms/{rid}/leave", token)
+    assert social(a)["friends"][0]["uid"] == 2
+    assert social(b)["friends"][0]["status"] == "idle"
+    rid = api("rooms", a, private)["room_id"]
+    path = f"rooms/{rid}"
+    assert social(b)["friends"][0]["room_id"] == rid
+    assert not any(r["room_id"] == rid for r in api("rooms", outsider, read=True)["rooms"])
+    for suffix in ("", "/package", "/join"):
+        api(path + suffix, outsider, error="ROOM_NOT_FOUND", read=suffix != "/join")
+    action(a, "invite", 3, rid, "INVALID_PARAMS")
+    action(a, "invite", 2, rid)
+    assert social(b)["invites"][0]["room_id"] == rid
+    action(b, "ignore", 1, rid)
+    assert not social(b)["invites"]
+    action(a, "invite", 2, rid)
+    assert api(path + "/join", b)["friends_only"]
+    assert not social(b)["invites"]
+    action(b, "remove", 1)
+    assert not social(a)["friends"]
+    assert api(path, b, read=True)["friends_only"]
+    api(path + "/leave", a)
+    assert api(path, b, read=True)["host_uid"] == 2
+    api(path + "/join", a, error="ROOM_NOT_FOUND")
+    api(path + "/leave", b)
+    print("PASS friends, invites and private rooms")
+
+
 def test_tickets():
     with socket.socket() as probe:
         probe.bind((HOST, 0))
         port = probe.getsockname()[1]
 
-    def post(path, token, body=None, error=None):
-        req = Request(f"http://{HOST}:{port}/api/{path}", json.dumps(body or {}).encode(),
+    def post(path, token, body=None, error=None, *, read=False):
+        req = Request(f"http://{HOST}:{port}/api/{path}", None if read else json.dumps(body or {}).encode(),
                       {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         try:
             with http.open(req, timeout=4) as response:
@@ -55,14 +103,19 @@ def test_tickets():
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, LOBBY_BIND=f"{HOST}:{port}", LOBBY_DATABASE_URL="sqlite://test.db?mode=rwc",
                    LOBBY_GAMES_TOML="", LOBBY_GAME_BIN=str(BIN / ("tictactoe" + EXT)))
-        proc = subprocess.Popen([BIN / ("lobby" + EXT)], env=env, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
+        def start_lobby():
+            server = subprocess.Popen([BIN / ("lobby" + EXT)], env=env, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for _ in range(100):
                 try:
                     with socket.create_connection((HOST, port), timeout=.2):
-                        break
+                        return server
                 except OSError:
                     time.sleep(.05)
+            server.terminate()
+            raise RuntimeError("Lobby startup failed")
+
+        proc = start_lobby()
+        try:
             db = sqlite3.connect(Path(tmp) / "test.db")
             tokens = [secrets.token_hex(32) for _ in range(5)]
             with db:
@@ -74,6 +127,26 @@ def test_tickets():
                                (token, uid, f"{ttl} seconds"))
             db.close()
             a, b, outsider, expired, other = tokens
+            assert post("friends/2", a, read=True) == {"uid": 2, "nickname": "2"}
+            assert post("friends/1", a, read=True) is None
+            assert post("friends/999", a, read=True) is None
+            for uid in (1, 999):
+                post("friends", a, dict(action="request", uid=uid), "INVALID_PARAMS")
+            post("friends", a, dict(action="request", uid=2))
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc = start_lobby()
+            assert post("friends", other, read=True)["requests"] == [dict(uid=2, nickname="2", incoming=False)]
+            assert post("friends", b, read=True)["requests"] == [dict(uid=1, nickname="1", incoming=True)]
+            post("friends", b, dict(action="request", uid=1), "INVALID_PARAMS")
+            post("friends", other, dict(action="cancel", uid=2))
+            assert not post("friends", b, read=True)["requests"]
+            post("friends", b, dict(action="request", uid=1))
+            post("friends", a, dict(action="accept", uid=2))
+            assert post("friends", b, read=True)["friends"][0]["uid"] == 1
+            post("friends", a, dict(action="remove", uid=2))
+            print("PASS UID search, persistent requests across restart and sessions")
+            check_friends(post, a, b, outsider)
             bot_room = post("rooms", a, {"game_type":"tictactoe"})["room_id"]
             bots=f"rooms/{bot_room}/bots"
             post(bots,b,dict(seat=1,add=True),"NOT_HOST")

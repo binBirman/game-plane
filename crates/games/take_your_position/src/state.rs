@@ -214,8 +214,7 @@ impl GameState {
         let a = self.players[seat].time_a_ms;
         let b = self.players[seat].time_b_ms;
         let elapsed = self.thinking_elapsed_ms(seat);
-        let total = a.saturating_add(b).saturating_sub(elapsed);
-        total
+        a.saturating_add(b).saturating_sub(elapsed)
     }
 
     /// Settle the thinking interval for a player after an action:

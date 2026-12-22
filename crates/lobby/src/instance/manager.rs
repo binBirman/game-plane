@@ -13,7 +13,7 @@ use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Mutex};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -28,7 +28,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// See `docs/game_log_protocol.md` for the wire format.
 #[derive(Debug, Deserialize)]
 struct GameLogEntry {
-    ts: String,
+    #[serde(rename = "ts")]
+    _ts: String,
     level: String,
     target: String,
     message: String,
@@ -532,7 +533,7 @@ impl InstanceManager {
     pub async fn revoke(&self, uid: i64, token: Option<&str>, room: Option<i64>) {
         let _order = self.grants.lock().await;
         let targets: Vec<_> = self.instances.lock().await.iter()
-            .filter(|(_, h)| h.members.contains(&uid) && room.map_or(true, |r| h.room_id == r))
+            .filter(|(_, h)| h.members.contains(&uid) && (room.is_none() || room == Some(h.room_id)))
             .map(|(&id, h)| (id, h.stdin_tx.clone(), h.child.clone())).collect();
         for (id, tx, child) in targets {
             let cmd = GameCommand::Revoke { uid, binding: token.map(|t| binding(id, t)) };

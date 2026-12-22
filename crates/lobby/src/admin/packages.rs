@@ -106,8 +106,9 @@ pub(super) async fn room_package(
     Path(id): Path<i64>,
     u: CurrentUser,
 ) -> Reply {
-    let (raw,html):(String,String)=sqlx::query_as("SELECT p.meta,CASE WHEN EXISTS(SELECT 1 FROM room_players WHERE room_id=? AND uid=?) THEN client ELSE '' END FROM packages p JOIN room_versions r ON p.id=r.game AND p.version=r.version WHERE room_id=? AND deleted=0")
-        .bind(id).bind(u.uid).bind(id).fetch_optional(&s.db).await?.ok_or(Error::RoomNotFound)?;
+    let (raw,html):(String,String)=sqlx::query_as("SELECT p.meta,CASE WHEN EXISTS(SELECT 1 FROM room_players WHERE room_id=? AND uid=?) THEN client ELSE '' END FROM packages p JOIN room_versions r ON p.id=r.game AND p.version=r.version JOIN rooms rm USING(room_id) WHERE room_id=? AND deleted=0
+        AND (NOT rm.friends_only OR room_id IN (SELECT room_id FROM room_access WHERE uid=?))")
+        .bind(id).bind(u.uid).bind(id).bind(u.uid).fetch_optional(&s.db).await?.ok_or(Error::RoomNotFound)?;
     Ok(Json(
         json!({"game":serde_json::from_str::<Value>(&raw).map_err(|_|invalid())?,"html":html}),
     ))

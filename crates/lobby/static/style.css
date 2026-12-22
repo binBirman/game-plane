@@ -1387,3 +1387,16 @@ summary { cursor:pointer; }
     .room-header,.card .row{flex-wrap:wrap}
     #topbar nav{gap:9px}
 }
+
+.friend-search-card { margin-bottom:18px }
+.friend-search { display:flex; gap:10px }
+.friend-search input { min-width:0; flex:1 }
+.friend-group { gap:0; margin-bottom:18px }
+.friend-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:14px 0; border-top:1px solid #dce5ec }
+.friend-info { flex:1 1 160px; overflow-wrap:anywhere; line-height:1.6 }
+.friend-count,.friend-tag { display:inline-block; border-radius:12px; font-size:12px; font-weight:600; padding:2px 7px; margin-left:5px }
+.friend-count { color:white; background:#be3747 }
+.friend-tag { background:#d8f7ec; color:#10634b }
+.presence { display:inline-block; width:8px; height:8px; border-radius:50%; background:#169267; margin-right:6px }
+.presence.offline { background:#9daab5 }
+.presence.playing { background:#cb7616 }

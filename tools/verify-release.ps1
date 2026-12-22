@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 $dir=$null
 $stage=$null
-$name='gameplane-0.7.0.tar.gz'
+$name='gameplane-0.8.0.tar.gz'
 Push-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 try {
     $dist=Join-Path $PWD 'dist'
@@ -73,11 +73,11 @@ stop_qa
 trap - EXIT HUP INT TERM
 cd ..
 bash build.sh
-python3 -B tools/test_game_package.py dist/gameplane-0.7.0
+python3 -B tools/test_game_package.py dist/gameplane-0.8.0
 cd dist
-tar -tzf gameplane-0.7.0.tar.gz >contents.txt
-grep -Fxq 'gameplane-0.7.0/gameplane-run' contents.txt
-sha256sum gameplane-0.7.0.tar.gz >gameplane-0.7.0.tar.gz.sha256
+tar -tzf gameplane-0.8.0.tar.gz >contents.txt
+grep -Fxq 'gameplane-0.8.0/gameplane-run' contents.txt
+sha256sum gameplane-0.8.0.tar.gz >gameplane-0.8.0.tar.gz.sha256
 '@
     $command=$script.Replace("`r","").Replace("WORK",$dir).Replace("HASH",$hash)
     ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:18707:127.0.0.1:18707 game-plane-vm $command
