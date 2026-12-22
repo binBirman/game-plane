@@ -56,6 +56,7 @@ done
 
 echo "==> swapping binaries"
 install -m 755 "$BIN_SRC" /usr/local/bin/lobby
+install -m 644 "$(dirname "$BIN_SRC")/VERSION" /etc/lobby/version
 for g in tictactoe take_your_position; do
     if [[ -x "$DIR/$g" ]]; then
         install -m 755 "$DIR/$g" "/usr/local/bin/$g"

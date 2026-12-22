@@ -35,7 +35,7 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_X86_64_UNKN
 
 # 4. build
 echo "==> cargo build --$PROFILE --target $TARGET"
-cargo build --"$PROFILE" --target "$TARGET"
+cargo build --locked --"$PROFILE" --target "$TARGET"
 
 LOBBY_BIN="target/$TARGET/$PROFILE/lobby"
 GAME_BIN="target/$TARGET/$PROFILE/tictactoe"
@@ -48,6 +48,8 @@ TYP_BIN="target/$TARGET/$PROFILE/take_your_position"
 DIST="dist/gameplane-$VERSION"
 rm -rf "$DIST" "dist/gameplane-$VERSION.tar.gz"
 mkdir -p "$DIST"
+printf '%s\n' "$VERSION" > "$DIST/VERSION"
+install -m 755 update.sh "$DIST/update.sh"
 cp "$LOBBY_BIN" "$DIST/lobby"
 cp "$GAME_BIN" "$DIST/tictactoe"
 cp "$TYP_BIN"  "$DIST/take_your_position"
@@ -69,6 +71,7 @@ chmod +x "$DIST/install.sh" "$DIST/uninstall.sh" "$DIST/upgrade.sh" "$DIST/lobby
 
 # 6. tarball
 tar czf "dist/gameplane-$VERSION.tar.gz" -C dist "gameplane-$VERSION"
+(cd dist && sha256sum "gameplane-$VERSION.tar.gz" >"gameplane-$VERSION.tar.gz.sha256")
 
 echo
 echo "==> Done"

@@ -65,6 +65,7 @@ install -d -m 755 /etc/lobby
 echo "==> installing binaries to /usr/local/bin/"
 bash "$(dirname "$BIN_SRC")/gameplane-runtime.sh"
 install -m 755 "$BIN_SRC" /usr/local/bin/lobby
+install -m 644 "$(dirname "$BIN_SRC")/VERSION" /etc/lobby/version
 
 GAME_SRC="$(cd "$(dirname "$BIN_SRC")" && pwd)/tictactoe"
 if [[ -x "$GAME_SRC" ]]; then

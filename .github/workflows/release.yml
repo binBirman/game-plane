@@ -1,0 +1,105 @@
+name: release
+on:
+  push:
+    branches: ['release/v*']
+permissions:
+  contents: read
+  actions: read
+concurrency: gameplane-release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: meta
+        name: Verify main, CI and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "release/v$version"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          test -z "$(git tag -l "v$version")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')" = success
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl
+        run: sudo apt-get update -qq && sudo apt-get install -y musl-tools
+      - name: Check scripts and run integration tests
+        run: |
+          for f in build.sh update.sh packaging/*.sh tools/test_upgrade.sh; do bash -n "$f"; done
+          cargo build --workspace --locked
+      - name: Admin integration
+        run: python3 -B tools/test_admin.py
+      - name: Friends and ticket integration
+        run: python3 -B tools/test_tickets.py
+      - name: Five-player integration
+        run: python3 -B tools/test_typ.py
+      - name: Build release and validate packages
+        run: |
+          bash build.sh
+          python3 -B tools/test_game_package.py dist/gameplane-${{ steps.meta.outputs.version }}
+          cp update.sh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gameplane
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/update.sh
+          retention-days: 7
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, upgrade]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: gameplane
+          path: dist
+      - name: Check checksum
+        run: cd dist && sha256sum -c *.sha256 && cmp update.sh ../update.sh
+      - name: Test installation
+        run: |
+          bash tools/test_upgrade.sh ${{ needs.build.outputs.version }} ${{ matrix.mode }} 2>&1 | tee installation.log
+        shell: bash
+      - if: failure()
+        run: |
+          if test -f installation.log; then
+            tail -12 installation.log | while read -r line; do echo "::error::$line"; done
+          fi
+          sudo journalctl -u lobby -n 15 --no-pager
+  publish:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: gameplane
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: |
+          sha256sum -c *.sha256
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Game Plane $TAG" --generate-notes --latest *.tar.gz *.sha256 update.sh

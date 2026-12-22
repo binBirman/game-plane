@@ -2,7 +2,8 @@
 $ErrorActionPreference='Stop'
 $dir=$null
 $stage=$null
-$name='gameplane-0.8.0.tar.gz'
+$version = (Get-Content (Join-Path $PSScriptRoot '../Cargo.toml') -Raw | Select-String '(?m)^version = "([0-9.]+)"').Matches[0].Groups[1].Value
+$name="gameplane-$version.tar.gz"
 Push-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 try {
     $dist=Join-Path $PWD 'dist'
@@ -12,7 +13,7 @@ try {
     }
     $stage=Join-Path $dist ('.verify-'+[guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage | Out-Null
-    $files=@(git ls-files --cached --others --exclude-standard -- Cargo.toml Cargo.lock crates tools packaging build.sh README.md)
+    $files=@(git ls-files --cached --others --exclude-standard -- Cargo.toml Cargo.lock crates tools packaging build.sh update.sh README.md)
     if($LASTEXITCODE -or !$files){throw 'Source file enumeration failed'}
     $archive=Join-Path $stage 'source.tgz'
     tar -czf $archive @files
@@ -31,7 +32,7 @@ cd WORK
 echo 'HASH  source.tgz' | sha256sum -c -
 tar xzf source.tgz
 source ~/.cargo/env 2>/dev/null || true
-sed -i 's/\r$//' build.sh packaging/*.sh packaging/gameplane-run packaging/*.service packaging/*.example packaging/*.toml
+sed -i 's/\r$//' update.sh build.sh packaging/*.sh packaging/gameplane-run packaging/*.service packaging/*.example packaging/*.toml
 for f in build.sh packaging/*.sh packaging/gameplane-run; do bash -n "$f"; done
 uname -m; systemd --version | head -1
 df -h . | tail -1
@@ -73,13 +74,13 @@ stop_qa
 trap - EXIT HUP INT TERM
 cd ..
 bash build.sh
-python3 -B tools/test_game_package.py dist/gameplane-0.8.0
+python3 -B tools/test_game_package.py dist/gameplane-PLATFORM_VERSION
 cd dist
-tar -tzf gameplane-0.8.0.tar.gz >contents.txt
-grep -Fxq 'gameplane-0.8.0/gameplane-run' contents.txt
-sha256sum gameplane-0.8.0.tar.gz >gameplane-0.8.0.tar.gz.sha256
+tar -tzf gameplane-PLATFORM_VERSION.tar.gz >contents.txt
+grep -Fxq 'gameplane-PLATFORM_VERSION/gameplane-run' contents.txt
+sha256sum gameplane-PLATFORM_VERSION.tar.gz >gameplane-PLATFORM_VERSION.tar.gz.sha256
 '@
-    $command=$script.Replace("`r","").Replace("WORK",$dir).Replace("HASH",$hash)
+    $command=$script.Replace("`r","").Replace("PLATFORM_VERSION",$version).Replace("WORK",$dir).Replace("HASH",$hash)
     ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:18707:127.0.0.1:18707 game-plane-vm $command
     if($LASTEXITCODE){throw 'Verification or build incomplete; package was not downloaded'}
     scp -o BatchMode=yes "game-plane-vm:${dir}/dist/$name" "game-plane-vm:${dir}/dist/$name.sha256" "$stage/"
