@@ -106,7 +106,8 @@ async fn sweep_running_stuck(state: &AppState, action_secs: i64) -> anyhow::Resu
     .bind(format!("+{action_secs} seconds"))
     .fetch_all(&state.db)
     .await?;
-    for (room_id, _instance_id) in rows {
+    for (room_id, instance_id) in rows {
+        if state.instances.recently_occupied(instance_id, action_secs.max(0) as u64).await { continue; }
         destroy_room(state, room_id).await?;
     }
     Ok(())

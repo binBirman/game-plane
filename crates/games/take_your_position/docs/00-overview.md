@@ -37,7 +37,7 @@
 | `event.rs` | 40 | `Event` enum（进 `pending_events` 的事件类型） |
 | `state.rs` | 489 | `Phase` / `PlayerState` / `GameState` / `StepTimers` |
 | `rules.rs` | 425 | `apply_predict` / `apply_play_card` / `apply_posterior` / `apply_posterior_draft` / `finish_round` 计分 |
-| `logic.rs` | 533 | `GameLogic` 实现：`snapshot` / `handle_action` / `advance_phase` / `tick` / `on_player_login` |
+| `logic.rs` | 533 | `GameLogic` 实现：`snapshot` / `handle_action` / `advance_phase` / `tick_changed` / `players_ready` |
 | `main.rs` | 31 | 读 stdin `LobbyInit` → `game_sdk::run` |
 
 `src/main.rs` 没有任何游戏逻辑——所有规则都在 `logic.rs` 和 `rules.rs`。

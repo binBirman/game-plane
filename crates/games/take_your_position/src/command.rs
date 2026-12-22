@@ -12,6 +12,5 @@ pub enum Action {
     /// Posterior prediction (only `start_player` may submit): list of uids in
     /// predicted best-to-worst order. Length must equal the number of players.
     PosteriorPredict { rank_list: Vec<i64> },
-    /// Vote on starting a new round after `phase == Ended`. `yes = true` → vote yes.
-    RestartVote { yes: bool },
+    DraftPosterior { assignments: serde_json::Value },
 }

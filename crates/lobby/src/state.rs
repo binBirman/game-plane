@@ -8,6 +8,7 @@ use crate::ratelimit::RateLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub admin: Arc<crate::admin::Admin>,
     pub db: SqlitePool,
     pub session_ttl_days: i64,
     pub pow_difficulty: u32,

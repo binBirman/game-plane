@@ -10,6 +10,7 @@ use crate::ws_proxy::handler::ws_handler;
 
 pub fn build(state: SharedState) -> Router {
     Router::new()
+        .merge(crate::admin::routes(state.clone()))
         .route("/api/register", post(user::register))
         .route("/api/login", post(user::login))
         .route("/api/logout", post(user::logout))

@@ -114,7 +114,7 @@ pub enum GameEvent {
     #[serde(rename = "shutdown")]
     Shutdown,
     #[serde(rename = "heartbeat")]
-    Heartbeat,
+    Heartbeat { #[serde(default)] occupied: bool },
     /// A player took a game action (predict / play / posterior). Lobby bumps
     /// `game_instances.last_action_at` so the stale-room cleanup can tell a
     /// live game apart from an abandoned one.
@@ -132,6 +132,7 @@ struct ActiveInstance {
     port: u16,
     status: Status,
     last_heartbeat: Instant,
+    last_occupied: Option<Instant>,
     stdin_tx: mpsc::Sender<String>,
     child: Arc<Mutex<Option<Child>>>,
 }
@@ -305,9 +306,10 @@ impl InstanceManager {
                             h.status = Status::Stopped;
                         }
                     }
-                    Ok(GameEvent::Heartbeat) => {
+                    Ok(GameEvent::Heartbeat { occupied }) => {
                         if let Some(h) = g.get_mut(&instance_id) {
                             h.last_heartbeat = Instant::now();
+                            if occupied { h.last_occupied = Some(h.last_heartbeat); }
                         }
                     }
                     Ok(GameEvent::Action) => {
@@ -346,6 +348,7 @@ impl InstanceManager {
             port,
             status: Status::Starting,
             last_heartbeat: Instant::now(),
+            last_occupied: None,
             stdin_tx,
             child: child_for_store,
         });
@@ -388,6 +391,16 @@ impl InstanceManager {
         Ok(instance_id)
     }
 
+    pub async fn recently_occupied(&self, id: i64, seconds: u64) -> bool {
+        self.instances.lock().await.get(&id).and_then(|h| h.last_occupied)
+            .is_some_and(|at| at.elapsed().as_secs() <= seconds.max(6))
+    }
+
+    pub async fn monitor(&self) -> Vec<(i64,i64,u64)> {
+        self.instances.lock().await.iter().filter(|(_,h)| matches!(h.status, Status::Ready | Status::Starting | Status::Running))
+            .map(|(&id,h)| (id,h.room_id,h.last_heartbeat.elapsed().as_secs())).collect()
+    }
+
     pub async fn lookup(&self, instance_id: i64) -> Option<(u16, Status)> {
         let g = self.instances.lock().await;
         g.get(&instance_id).map(|h| (h.port, h.status))
@@ -426,8 +439,9 @@ impl InstanceManager {
                 g.remove(&instance_id);
                 let _ = sqlx::query("UPDATE game_instances SET status='stopped', end_time=datetime('now') WHERE instance_id=?")
                     .bind(instance_id).execute(&self.db).await;
-                let _ = sqlx::query("UPDATE rooms SET status='Destroyed' WHERE room_id=?")
-                    .bind(room_id).execute(&self.db).await;
+                let status = if reason == "admin_stop" { "Waiting" } else { "Destroyed" };
+                let _ = sqlx::query("UPDATE rooms SET status=? WHERE room_id=? AND status != 'Destroyed'")
+                    .bind(status).bind(room_id).execute(&self.db).await;
                 return;
             }
             drop(slot);

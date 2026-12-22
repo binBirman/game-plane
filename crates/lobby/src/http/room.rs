@@ -17,18 +17,15 @@ pub struct CreateReq {
     pub variant: Option<String>,
     #[serde(default)]
     pub config: Option<serde_json::Value>,
-    /// Per-round or global step timer: "30+60" | "40+120" | "60+180".
+    /// Per-action refresh + whole-game reserve, or "unlimited".
     #[serde(default)]
     pub timer_preset: Option<String>,
 }
 
 fn validate_timer_preset(p: &str) -> bool {
-    // "N+M": two non-negative integers separated by '+'. The UI offers
-    // 30+60 / 40+120 / 60+180 / 300+0, but any pair is valid (0 = unlimited
-    // for that step).
-    let parts: Vec<&str> = p.split('+').collect();
-    parts.len() == 2
-        && parts.iter().all(|x| !x.is_empty() && x.parse::<u64>().is_ok())
+    if p == "unlimited" { return true; }
+    let Some((a,b)) = p.split_once('+') else { return false; };
+    a.parse::<u32>().is_ok_and(|n| n > 0) && b.parse::<u32>().is_ok()
 }
 
 #[derive(Debug, Serialize)]
@@ -53,7 +50,7 @@ pub struct RoomInfo {
     pub min_players: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_players: Option<usize>,
-    /// Per-round or global step timer preset: "30+60" / "40+120" / "60+180".
+    /// Per-action refresh + whole-game reserve, or "unlimited".
     /// `null` for non-TYP games (tictactoe has no time limit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timer_preset: Option<String>,
@@ -77,6 +74,7 @@ pub async fn create(
     );
 
     async move {
+        crate::admin::check_game(&state.db, &req.game_type).await?;
         let entry = state
             .games
             .get(&req.game_type)
@@ -99,7 +97,7 @@ pub async fn create(
         let timer_preset = req.timer_preset.clone().unwrap_or_else(|| "30+60".to_string());
         if !validate_timer_preset(&timer_preset) {
             return Err(ApiError::InvalidParams(format!(
-                "timer_preset must be one of: 30+60, 40+120, 60+180 (got '{timer_preset}')"
+                "timer_preset must be unlimited or A+B with A > 0 (got '{timer_preset}')"
             )));
         }
 
@@ -415,6 +413,7 @@ pub async fn start(
             .get(&game_type)
             .ok_or_else(|| ApiError::GameTypeUnsupported(game_type.clone()))?;
 
+        crate::admin::check_game(&state.db, &game_type).await?;
         // Fail fast with a clear 503 instead of letting `Command::spawn` blow
         // up later — most "500" reports trace back to PATH/lobby.env mistakes.
         match entry.resolve_binary() {
@@ -462,16 +461,16 @@ pub async fn start(
         }
 
         // Mark Starting
-        sqlx::query("UPDATE rooms SET status='Starting' WHERE room_id = ?")
-            .bind(room_id)
-            .execute(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.into()))?;
+        let claimed = sqlx::query("UPDATE rooms SET status='Starting' WHERE room_id=? AND host_uid=? AND status IN ('Waiting','Finished')")
+            .bind(room_id).bind(user.uid)
+            .execute(&state.db).await?;
+        if claimed.rows_affected() != 1 { return Err(ApiError::RoomNotWaiting); }
 
         let mut init_config = config_str
             .as_deref()
             .map(|s| serde_json::from_str(s).unwrap_or(serde_json::Value::Null))
             .unwrap_or_else(|| serde_json::json!({}));
+        if !init_config.is_object() { init_config = serde_json::json!({}); }
         // Inject timer preset so the game process knows the per-round/global budget.
         // Stored in config.timer_preset and parsed by the game SDK.
         if let serde_json::Value::Object(ref mut m) = init_config {
@@ -558,7 +557,8 @@ pub struct GamesResp {
     pub games: Vec<serde_json::Value>,
 }
 
-pub async fn games(State(state): State<SharedState>) -> Json<GamesResp> {
-    let games = state.games.list_enabled().into_iter().map(public_view).collect();
-    Json(GamesResp { games })
+pub async fn games(State(state): State<SharedState>) -> Result<Json<GamesResp>, ApiError> {
+    let disabled = crate::admin::disabled(&state.db).await?;
+    let games = state.games.list_enabled().into_iter().filter(|g| !disabled.contains(&g.r#type)).map(public_view).collect();
+    Ok(Json(GamesResp { games }))
 }

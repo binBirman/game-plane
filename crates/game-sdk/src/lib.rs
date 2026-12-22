@@ -158,6 +158,12 @@ pub trait GameLogic: Send + Sync + 'static {
         // default no-op
     }
 
+    /// Timed games return true when a timeout changes the visible state.
+    fn tick_changed(&mut self) -> bool { self.tick(); false }
+
+    /// Return true to notify existing connections of the start of play.
+    fn players_ready(&mut self, _online: &[i64]) -> bool { false }
+
     /// Called whenever a player successfully authenticates (login or
     /// reconnect). Games that want to delay starting until all players are
     /// present implement this (e.g. track who has joined and only kick off
@@ -197,12 +203,14 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
 
     println!("{{\"event\":\"ready\",\"port\":{port}}}");
 
+    let heartbeat_registry = registry.clone();
     // Heartbeat task
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
-            println!("{{\"event\":\"heartbeat\"}}");
+            let occupied = !heartbeat_registry.lock().await.is_empty();
+            println!("{{\"event\":\"heartbeat\",\"occupied\":{occupied}}}");
         }
     });
 
@@ -210,12 +218,16 @@ pub async fn run<L: GameLogic>(init: LobbyInit) -> anyhow::Result<()> {
     // even when no player sends an action. Runs every second.
     {
         let logic = logic.clone();
+        let live = registry.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
                 tick.tick().await;
                 let mut g = logic.lock().await;
-                g.tick();
+                if !g.is_over() && g.tick_changed() {
+                    println!("{{\"event\":\"action\"}}");
+                    publish(&*g, &live, g.is_over()).await;
+                }
             }
         });
     }
@@ -338,6 +350,8 @@ type ConnRegistry = Arc<Mutex<HashMap<i64, Connection>>>;
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 enum ServerMsg {
+    #[serde(skip)]
+    Final { state: Value, ack: tokio::sync::oneshot::Sender<()> },
     #[serde(rename = "login_ok")]
     LoginOk,
     #[serde(rename = "snapshot")]
@@ -412,7 +426,6 @@ async fn handle_socket<L: GameLogic>(
         binding: grant.binding, tx: tx.clone(), _cancel: cancel,
     });
     drop(tickets);
-    logic.lock().await.on_player_login(uid);
     let lifetime = (grant.session_until - chrono::Utc::now().timestamp()).max(0) as u64;
     let expiry = tokio::time::sleep(Duration::from_secs(lifetime));
     tokio::pin!(expiry);
@@ -422,30 +435,33 @@ async fn handle_socket<L: GameLogic>(
         return;
     }
 
-    // Initial snapshot (per-viewer), with `online` set from the registry.
-    let initial = logic.lock().await.snapshot(Some(uid));
-    let online: Vec<i64> = registry.lock().await.keys().copied().collect();
-    let initial = inject_online(initial, online);
-    if send_msg(&mut sender, &ServerMsg::Snapshot { state: initial })
-        .await
-        .is_err()
     {
-        cleanup(&registry, uid, &tx).await;
-        return;
+        let mut g = logic.lock().await;
+        let online: Vec<_> = registry.lock().await.keys().copied().collect();
+        g.on_player_login(uid);
+        if g.players_ready(&online) {
+            publish(&*g, &registry, false).await;
+        } else {
+            let state = inject_online(g.snapshot(Some(uid)), online);
+            let _ = tx.try_send(ServerMsg::Snapshot { state });
+        }
     }
 
     // Outbound pump: forward queued ServerMsg to WS
     let mut sender_for_outbound = sender; // rename for clarity
     let outbound = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
-            if send_msg(&mut sender_for_outbound, &m).await.is_err() {
+            if let ServerMsg::Final { state, ack } = m {
+                if send_msg(&mut sender_for_outbound, &ServerMsg::Snapshot { state }).await.is_ok() {
+                    let _ = ack.send(());
+                }
                 break;
             }
+            if send_msg(&mut sender_for_outbound, &m).await.is_err() { break; }
         }
     });
 
     // Inbound loop
-    let game_over = false;
     loop {
         let msg = tokio::select! {
             biased;
@@ -462,40 +478,22 @@ async fn handle_socket<L: GameLogic>(
                     let _ = tx.send(ServerMsg::Pong).await;
                 }
                 Ok(ClientMsg::Game { data }) => {
-                    let outcome = {
-                        let mut g = logic.lock().await;
-                        if !matches!(revoked.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))
-                            || chrono::Utc::now().timestamp() >= grant.session_until { break; }
-                        g.handle_action(uid, data)
-                    };
-                    match outcome {
-                        ActionOutcome::Ok => {
-                            println!("{{\"event\":\"action\"}}"); // lobby bumps last_action_at
-                            broadcast_snapshot(&logic, &registry).await;
-                        }
+                    let mut g = logic.lock().await;
+                    if g.is_over() || !matches!(revoked.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))
+                        || chrono::Utc::now().timestamp() >= grant.session_until { break; }
+                    match g.handle_action(uid, data) {
                         ActionOutcome::Reject(reason) => {
-                            let _ = tx
-                                .send(ServerMsg::GameError {
-                                    code: "INVALID_MOVE".into(),
-                                    message: reason,
-                                })
-                                .await;
+                            drop(g);
+                            let _ = tx.send(ServerMsg::GameError {
+                                code: "INVALID_MOVE".into(), message: reason,
+                            }).await;
                         }
-                        ActionOutcome::GameOver => {
-                            let _ = game_over; // suppress unused_assignments (loop exits via `break`)
-                            println!("{{\"event\":\"action\"}}"); // even final move keeps it alive
-                            println_online_finished(&registry).await;
-                            broadcast_snapshot(&logic, &registry).await;
-                            break;
+                        outcome => {
+                            let finished = matches!(outcome, ActionOutcome::GameOver) || g.is_over();
+                            println!("{{\"event\":\"action\"}}");
+                            publish(&*g, &registry, finished).await;
+                            if finished { break; }
                         }
-                    }
-                    // Check game-over signal from logic itself
-                    let over = logic.lock().await.is_over();
-                    if over {
-                        let _ = game_over;
-                        println_online_finished(&registry).await;
-                        broadcast_snapshot(&logic, &registry).await;
-                        break;
                     }
                 }
                 Ok(ClientMsg::Login { .. } | ClientMsg::Reconnect { .. }) => {
@@ -515,11 +513,7 @@ async fn handle_socket<L: GameLogic>(
         }
     }
 
-    // Inbound loop ended. Drop the channel's sender halves so the outbound
-    // pump's `rx.recv()` returns `None` and it drains naturally. Aborting
-    // the pump here would race with `broadcast_snapshot` — the last
-    // game-over snapshot is queued via `tx.send()` and can be lost if the
-    // pump is killed before flushing it onto the wire.
+    // Only remove the current connection, never a newer reconnect.
     cleanup(&registry, uid, &tx).await;
     drop(tx);
     let _ = outbound.await;
@@ -532,32 +526,26 @@ async fn cleanup(registry: &ConnRegistry, uid: i64, tx: &mpsc::Sender<ServerMsg>
     }
 }
 
-/// Emit `{"event":"finished","result":{"online":[...]}}` so the lobby can drop
-/// players whose WS is still down when the game ends.
-async fn println_online_finished(registry: &ConnRegistry) {
-    let online: Vec<i64> = registry.lock().await.keys().copied().collect();
-    let result = serde_json::json!({ "online": online });
-    println!("{{\"event\":\"finished\",\"result\":{result}}}");
-}
-
-async fn broadcast_snapshot<L: GameLogic>(
-    logic: &Arc<Mutex<L>>,
-    registry: &ConnRegistry,
-) {
-    // Build per-player snapshots under game lock, then send under registry lock (drop game lock first).
-    let pending: Vec<(i64, Value)> = {
-        let g = logic.lock().await;
-        let r = registry.lock().await;
-        let online: Vec<i64> = r.keys().copied().collect();
-        r.keys()
-            .map(|uid| (*uid, inject_online(g.snapshot(Some(*uid)), online.clone())))
-            .collect()
-    };
-    for (uid, snap) in pending {
-        let target = registry.lock().await.get(&uid).map(|c| c.tx.clone());
-        if let Some(tx) = target {
-            let _ = tx.send(ServerMsg::Snapshot { state: snap }).await;
+// Called in game-state order. Capture online UIDs before final frames close the sockets.
+async fn publish<L: GameLogic>(game: &L, registry: &ConnRegistry, finished: bool) {
+    let targets: Vec<_> = registry.lock().await.iter().map(|(&uid,c)| (uid,c.tx.clone())).collect();
+    let online: Vec<_> = targets.iter().map(|(uid,_)| *uid).collect();
+    let sends = targets.into_iter().map(|(uid,tx)| {
+        let state = inject_online(game.snapshot(Some(uid)), online.clone());
+        async move {
+            if finished {
+                let (ack, done) = tokio::sync::oneshot::channel();
+                if tx.send(ServerMsg::Final { state, ack }).await.is_ok() { let _ = done.await; }
+            } else {
+                let _ = tx.send(ServerMsg::Snapshot { state }).await;
+            }
         }
+    });
+    // A stalled client must not hold up the rest of the table indefinitely.
+    let _ = tokio::time::timeout(Duration::from_secs(2), futures_util::future::join_all(sends)).await;
+    if finished {
+        let result = serde_json::json!({ "online": online });
+        println!("{{\"event\":\"finished\",\"result\":{result}}}");
     }
 }
 

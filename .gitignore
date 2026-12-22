@@ -1,4 +1,5 @@
 /target
+/admin-initial-password*
 **/*.rs.bk
 /data
 /dist

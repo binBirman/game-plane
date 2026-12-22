@@ -1,6 +1,7 @@
 //! `GameLogic` adapter wrapping the pure-rule `GameState`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
+use crate::command::Action;
 
 use async_trait::async_trait;
 use game_sdk::{ActionOutcome, GameLogic, PhaseInfo};
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::event::Event;
-use crate::rules::{build_players, RuleError};
+use crate::rules::build_players;
 use crate::state::{GameState, Phase, StepTimers};
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -22,8 +23,8 @@ pub struct TakeYourPositionConfig {
 }
 
 pub struct TakeYourPosition {
-    state: GameState,
-    /// Events from the most recent action, drained by `snapshot`.
+    pub(crate) state: GameState,
+    /// Public history for the five rounds, including reconnect snapshots.
     pending_events: Vec<Event>,
 }
 
@@ -36,13 +37,15 @@ impl GameLogic for TakeYourPosition {
         let mut uids: Vec<i64> = players.iter().map(|p| p.uid).collect();
         uids.shuffle(&mut rng());
         let mut state = GameState::new(build_players(&uids));
-        state.timers = Some(StepTimers::from_preset(config.timer_preset.as_deref()));
+        if config.timer_preset.as_deref() != Some("unlimited") {
+            state.timers = Some(StepTimers::from_preset(config.timer_preset.as_deref()));
+        }
         state.apply_timer_config();
         state.deal();
         Self {
             state,
             pending_events: vec![
-                Event::PhaseChanged { phase: Phase::PriorPrediction.name().into() },
+                Event::PhaseChanged { phase: Phase::WaitingAll.name().into() },
             ],
         }
     }
@@ -168,7 +171,7 @@ impl GameLogic for TakeYourPosition {
 
         // Per-player time pools: [uid, a_ms (refresh), b_ms (reserve), remaining_ms].
         let times: Vec<(i64, u64, u64, u64)> = players
-            .iter()
+            .iter().filter(|_| self.state.timers.is_some())
             .map(|p| {
                 let seat = self.state.seat_of(p.uid).unwrap_or(0);
                 (p.uid, p.time_a_ms, p.time_b_ms, self.state.remaining_ms(seat))
@@ -206,61 +209,21 @@ impl GameLogic for TakeYourPosition {
             phase = phase_before,
             round = round_before,
         );
-        let result = match kind {
-            "predict" => self.state.apply_predict(
-                uid,
-                action.get("rank").and_then(|v| v.as_u64()).map(|n| n as u8),
-            ),
-            "play_card" => self.state.apply_play_card(
-                uid,
-                action.get("card_index").and_then(|v| v.as_u64()).unwrap_or(99) as u8,
-            ),
-            "posterior_predict" => self.state.apply_posterior(
-                uid,
-                action
-                    .get("rank_list")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
-                    .unwrap_or_default(),
-            ),
-            "draft_posterior" => {
-                // New dict protocol: `assignments: { uid: rank, ... }`. The
-                // first player can pin any player to any rank in any order;
-                // apply_posterior_draft enforces uniqueness / range / known
-                // uids, and accepts partial drafts.
-                let mut assignments: BTreeMap<i64, u8> = BTreeMap::new();
-                if let Some(obj) = action.get("assignments").and_then(|v| v.as_object()) {
-                    for (k, v) in obj {
-                        if let (Some(uid), Some(rank)) = (k.parse::<i64>().ok(), v.as_u64()) {
-                            if rank <= u8::MAX as u64 {
-                                assignments.insert(uid, rank as u8);
-                            }
-                        }
-                    }
+        if self.state.seat_of(uid).is_some_and(|s| self.state.out_of_time(s)) {
+            return ActionOutcome::Reject("time expired".into());
+        }
+        let result = match serde_json::from_value::<Action>(action.clone()) {
+            Ok(Action::Predict { rank }) => self.state.apply_predict(uid, rank),
+            Ok(Action::PlayCard { card_index }) => self.state.apply_play_card(uid, card_index),
+            Ok(Action::PosteriorPredict { rank_list }) => self.state.apply_posterior(uid, rank_list),
+            Ok(Action::DraftPosterior { assignments }) => {
+                // JSON object keys are strings. Decode UID keys with the JSON map deserializer.
+                match serde_json::from_value(assignments) {
+                    Ok(draft) => self.state.apply_posterior_draft(uid, draft),
+                    Err(_) => return ActionOutcome::Reject("invalid draft".into()),
                 }
-                self.state.apply_posterior_draft(uid, assignments)
             }
-            "restart_vote" => {
-                if let Some(seat) = self.state.seat_of(uid) {
-                    self.state.players[seat].restart_yes = action
-                        .get("yes")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let yes_count = self.state.players.iter().filter(|p| p.restart_yes).count();
-                    if yes_count == self.state.players.len() && self.is_over() {
-                        self.state.deal();
-                        self.state.phase = Phase::PriorPrediction;
-                        self.state.current_player = Some(self.state.start_player);
-                        self.state.start_thinking();
-                        self.pending_events.push(Event::PhaseChanged {
-                            phase: Phase::PriorPrediction.name().into(),
-                        });
-                        return ActionOutcome::Ok;
-                    }
-                }
-                Ok(vec![])
-            }
-            _ => Err(RuleError::Unknown),
+            Err(_) => return ActionOutcome::Reject("invalid action".into()),
         };
 
         match result {
@@ -274,7 +237,6 @@ impl GameLogic for TakeYourPosition {
                     }
                 }
                 let phase_after_apply = self.state.phase.name();
-                let before_advance = self.state.round;
                 self.advance_phase(&mut events);
                 let phase_after_advance = self.state.phase.name();
                 let round_after_advance = self.state.round;
@@ -298,7 +260,6 @@ impl GameLogic for TakeYourPosition {
                     events = event_kinds.join(";"),
                 );
                 if self.is_over() {
-                    self.pending_events.push(self.state.end_game());
                     ActionOutcome::GameOver
                 } else {
                     ActionOutcome::Ok
@@ -322,7 +283,7 @@ impl GameLogic for TakeYourPosition {
 
     /// Per-player time enforcement: any player whose A+B has run out gets
     /// auto-proxied (skip prediction / play first card / skip posterior).
-    fn tick(&mut self) {
+    fn tick_changed(&mut self) -> bool {
         let mut acted = false;
         match self.state.phase {
             Phase::PriorPrediction => {
@@ -370,20 +331,23 @@ impl GameLogic for TakeYourPosition {
             self.advance_phase(&mut events);
             self.pending_events.extend(events);
         }
+        acted
     }
 
-    fn on_player_login(&mut self, uid: i64) {
+    fn players_ready(&mut self, online: &[i64]) -> bool {
         // First-round start is gated on everyone connecting. When the last
         // player authenticates, transition WaitingAll → PriorPrediction and
         // start everyone's thinking clock. Subsequent logins (reconnect) are no-ops.
-        if self.state.phase == Phase::WaitingAll && self.state.mark_joined(uid) {
+        if self.state.phase == Phase::WaitingAll && self.state.players.iter().all(|p| online.contains(&p.uid)) {
             self.state.phase = Phase::PriorPrediction;
             self.state.current_player = Some(self.state.start_player);
             self.state.start_thinking();
             self.pending_events.push(Event::PhaseChanged {
                 phase: Phase::PriorPrediction.name().into(),
             });
+            return true;
         }
+        false
     }
 }
 
@@ -476,10 +440,12 @@ impl TakeYourPosition {
                 let next_round = self.state.round;
                 if self.state.round >= 5 {
                     self.state.phase = Phase::End;
+                    self.state.current_player = None;
                     for p in &mut self.state.players {
                         p.thinking_since = None;
                     }
                     events.push(Event::PhaseChanged { phase: Phase::End.name().into() });
+                    events.push(self.state.end_game());
                     game_sdk::game_log!(
                         info, "round reveal: game ended",
                         finished_round = round_to_score,
@@ -496,8 +462,7 @@ impl TakeYourPosition {
                 }
             }
             Phase::WaitingAll => {
-                // Nothing to do here; the transition to PriorPrediction happens
-                // in `on_player_login` once everyone is in.
+                // players_ready starts round one when all five are online.
             }
             Phase::End => {}
         }

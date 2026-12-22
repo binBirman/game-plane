@@ -1,3 +1,4 @@
+mod admin;
 mod auth;
 mod cleanup;
 mod config;
@@ -48,6 +49,10 @@ async fn main() -> Result<()> {
 
     let db = db::init_pool(&cfg.database_url).await?;
 
+    let reset = std::env::args().nth(1).as_deref() == Some("reset-admin");
+    let admin = admin::initialize(&db, reset).await?;
+    if reset { return Ok(()); }
+
     // Load games registry: prefer LOBBY_GAMES_TOML, otherwise fall back to a single
     // auto-registered entry pointing at LOBBY_GAME_BIN (tictactoe default).
     let games: Arc<GameRegistry> = if let Some(path) = &cfg.games_toml {
@@ -97,6 +102,7 @@ async fn main() -> Result<()> {
     let instances = Arc::new(InstanceManager::new(db.clone(), cfg.game_bin_path.clone()));
 
     let state = Arc::new(AppState {
+        admin,
         db: db.clone(),
         session_ttl_days: cfg.session_ttl_days,
         pow_difficulty: cfg.pow_difficulty,

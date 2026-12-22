@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GamePlane · 管理中心</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172e40;background:#f1f5f7;font:15px/1.6 system-ui,sans-serif}header,nav{background:#102839;color:#c7d7e2;padding:18px 5%;display:flex;align-items:center;gap:15px}header b{letter-spacing:2px;color:#5be1be;margin-right:auto}nav{padding-block:0;gap:4px;overflow:auto}nav:empty{display:none}button,input{font:inherit;border-radius:7px;padding:9px 14px;border:1px solid #d3dfe4}button{cursor:pointer;border:0;background:#087563;color:white;white-space:nowrap}button:hover{filter:brightness(1.12)}header button,nav button{background:transparent;color:inherit}nav button{border-radius:7px 7px 0 0;padding:12px 18px}nav .active{background:#f1f5f7;color:#126755;font-weight:bold}main{margin:38px auto;width:min(1150px,92%)}section,article,form,dialog{background:white;border:1px solid #dce6e9;border-radius:14px;padding:24px;margin:16px 0}section{overflow:auto}form,dialog{width:min(420px,96%);margin:6vh auto;padding:32px;box-shadow:0 10px 40px #15324809}dialog{margin:auto}dialog::backdrop{background:#10283988}input{width:100%;margin:5px 0 15px}form button{width:100%;margin-top:8px}label,small,th{color:#526a79}h1,h2{margin:0 0 10px;font-size:24px}h2{font-size:18px}aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px}article{margin-bottom:0}strong{display:block;font-size:32px;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}td,th{padding:12px 10px;border-bottom:1px solid #ecf0f3}td button{font-size:13px;padding:6px 10px;margin:2px;background:#e1f3ee;color:#085f50}.risk{background:#fce9e6;color:#a9362d}#notice{color:#a9362d;text-align:center}#notice:not(:empty){padding:14px}a{color:#176956}#search{max-width:320px}code{user-select:all;overflow-wrap:anywhere}p{overflow-wrap:anywhere}#stamp{float:right}em{font-style:normal;color:#087563}button:disabled{opacity:.6;cursor:wait}
+</style>
+<header><b>◈ GamePlane</b>管理中心<button id="out" hidden>退出</button></header>
+<nav></nav><div role="alert" id="notice"></div><main></main>
+<dialog><h2>一次性重置码</h2><p>请通过已核实的联系方式发送给本人。15 分钟有效，关闭后无法再次查看。</p><code></code><p><button id="done">已保存，关闭</button></p></dialog>
+<script>
+const $=s=>document.querySelector(s), main=$('main'), nav=$('nav');
+const pages=['概览','用户','重置申请','房间','实例','游戏','审计日志','设置'];
+const labels={ban:'封禁',unban:'解封',kick:'强制下线',issue:'生成重置码',approve:'批准并发码',reject:'拒绝',stop:'停止实例',destroy:'解散房间',enable:'启用',disable:'停用',login:'登录',logout:'退出',login_failed:'登录失败',password:'修改管理员密码'};
+const states={pending:'待核实',issued:'已发码',locked:'已锁定',expired:'已过期',used:'已处理',rejected:'已拒绝',Waiting:'等待中',Starting:'启动中',Running:'运行中',Finished:'已结束',running:'运行中',ready:'就绪',starting:'启动中'};
+const esc=v=>String(v??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+let view=-1, data, epoch=0, term='';
+function notice(t=''){$('#notice').textContent=t}
+async function api(path,body){
+ const opts=body?{method:'POST',headers:{'Content-Type':'application/json','X-Gameplane-Admin':'1'},body:JSON.stringify(body)}:{};
+ const r=await fetch('/api/admin/'+path,opts);
+ const d=await r.json();
+ if(!r.ok){
+  if(r.status===401 && view>=0)auth('login');
+  throw Error(r.status===401?'身份验证失败，请核对密码或重新登录':r.status===403?'访问受限，请检查网络范围、HTTPS 或首次改密状态':r.status===429?'操作过于频繁，请稍后重试':d.error?.message||'请求失败');
+ }
+ return d
+}
+function auth(mode){
+ epoch++;view=-1;data=null;nav.innerHTML='';notice();
+ const login=mode==='login';$('#out').hidden=login;
+ const pwd=(label,name,auto)=>'<label>'+label+'<input required type="password" name="'+name+'" autocomplete="'+auto+'"></label>';
+ main.innerHTML='<form><h1>'+(login?'管理员登录':mode==='first'?'首次登录，请修改密码':'修改管理员密码')+'</h1>'+
+ (login?'<label>账号<input readonly name="username" value="admin" autocomplete="username"></label>'+pwd('密码','password','current-password'):
+ '<p>新密码至少 12 位，修改后请重新登录。</p>'+pwd('当前密码','current','current-password')+pwd('新密码','password','new-password')+pwd('确认密码','confirm','new-password'))+
+ '<button>'+(login?'登录':'确认修改')+'</button>'+(mode==='change'?'<button type="button" id="back">取消</button>':'')+'</form>';
+ if($('#back'))$('#back').onclick=()=>go(7);
+ $('form').onsubmit=async e=>{
+  e.preventDefault();const form=e.target;form.querySelector('button').disabled=true;
+  try{
+   const r=await api(login?'login':'password',Object.fromEntries(new FormData(form)));
+   if(!login){auth('login');notice('密码已更新，请重新登录')}
+   else if(r.must_change)auth('first');else go(0);
+  }catch(e){notice(e.message)}finally{form.querySelector('button').disabled=false}
+ }
+}
+const btn=(a,id)=>'<button class="'+(['ban','stop','destroy','reject'].includes(a)?'risk':'')+'" data-act="'+a+'" data-id="'+esc(id)+'">'+labels[a]+'</button>';
+const table=(heads,rows)=>rows.length?'<table><thead><tr>'+heads.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<small>暂无记录</small>';
+function render(){
+ const {users,requests,rooms,instances,games,logs,failed,metrics,mode,connections,version}=data;
+ const instancesTable=()=>table(['实例','房间','进程','端口','状态','运行秒数','上次心跳','操作'],instances.map(x=>[x.id,x.room,x.pid,x.port,states[x.status],x.seconds,x.heartbeat==null?'未知':x.heartbeat+' 秒前',btn('stop',x.id)]));
+ const cards=[['游戏 WS 连接',connections],['等待或游戏中',rooms.filter(r=>r.status!=='Finished').length],['游戏实例',instances.length],['待核实申请',requests.filter(x=>x.status==='pending').length],['24 小时异常',failed.length]];
+ let html='';
+ switch(view){
+ case 0: html='<aside>'+cards.map(([k,v])=>'<article>'+k+'<strong>'+v+'</strong></article>').join('')+'</aside><section><h2>主机资源</h2>一分钟平均负载　'+esc(metrics.load)+'　　 内存使用率　'+(metrics.memory==null?'未知':metrics.memory+'%')+'</section><section><h2>运行实例</h2>'+instancesTable()+'</section><section><h2>最近异常</h2>'+table(['实例','房间','时间 UTC'],failed.map(x=>[x.id,x.room,esc(x.time)]))+'</section>';break;
+ case 1: html=table(['UID','账号','昵称','有效会话','状态','操作'],users.filter(u=>[u.name,u.nick,u.id].join(' ').toLowerCase().includes(term.toLowerCase())).map(u=>[u.id,esc(u.name),esc(u.nick),u.sessions,u.banned?'已封禁':'正常',btn(u.banned?'unban':'ban',u.id)+btn('kick',u.id)+btn('issue',u.id)]));break;
+ case 2: html='<p>请通过已知联系方式核实身份后再发码。</p>'+table(['申请','UID','账号','申请时间 UTC','状态','操作'],requests.map(r=>[r.id,r.uid,esc(r.name),esc(r.time),states[r.status],r.status==='pending'?btn('approve',r.id)+btn('reject',r.id):'—']));break;
+ case 3: html=table(['房间','游戏','房主 UID','成员','状态','操作'],rooms.map(r=>[r.id,esc(r.game),r.host,esc(r.members),states[r.status],r.status==='Starting'?'启动中':btn('destroy',r.id)]));break;
+ case 4: html=instancesTable();break;
+ case 5: html='<p>停用后禁止新建房间和开局，已有对局继续。</p>'+table(['游戏','标识','人数','状态','操作'],games.map(g=>[esc(g.name),esc(g.game),g.min+' – '+g.max,g.enabled?'已启用':'已停用',btn(g.enabled?'disable':'enable',g.game)]));break;
+ case 6: html=table(['时间 UTC','来源','操作','目标'],logs.map(l=>[esc(l.at),esc(l.ip),esc(labels[l.action]||l.action),esc(l.target)]));break;
+ case 7: html='<h2>GamePlane '+esc(version)+'</h2><p>访问范围　'+({public:'公网 HTTPS',lan:'局域网及本机',localhost:'仅本机'})[mode]+'</p><p>通过服务器 LOBBY_ADMIN_ACCESS 配置，重启生效。</p><button id="change">修改管理员密码</button>';break;
+ }
+ $('#content').innerHTML=view===0?html:'<section>'+html+'</section>';
+ if($('#change'))$('#change').onclick=()=>auth('change');
+}
+async function refresh(){
+ const n=++epoch;
+ try{
+  const result=await api('overview');
+  if(n!==epoch)return;
+  data=result;render();$('#stamp').textContent='更新于 '+new Date().toLocaleTimeString();notice()
+ }catch(e){if(n===epoch||view===-1)notice(e.message)}
+}
+function go(i){
+ view=i;term='';notice();$('#out').hidden=false;
+ nav.innerHTML=pages.map((x,n)=>'<button class="'+(i===n?'active':'')+'" data-page="'+n+'">'+x+'</button>').join('');
+ main.innerHTML='<small id="stamp">读取中…</small><h1>'+pages[i]+'</h1>'+(i===1?'<input id="search" placeholder="搜索账号、昵称或 UID">':'')+'<div id="content"></div>';
+ if($('#search'))$('#search').oninput=e=>{term=e.target.value;if(data)render()};
+ refresh()
+}
+nav.onclick=e=>{if(e.target.dataset.page)go(+e.target.dataset.page)};
+main.onclick=async e=>{
+ const b=e.target, {act,id}=b.dataset;if(!act)return;
+ const hint=['issue','approve'].includes(act)?'请确认已核实身份。旧码将失效。':['stop','destroy'].includes(act)?'当前对局将立即结束。':'';
+ if(!confirm(labels[act]+' · '+id+'？ '+hint))return;
+ b.disabled=true;
+ try{
+  const r=await api('action',['enable','disable'].includes(act)?{action:act,game:id}:{action:act,id:Number(id)});
+  if(r.code){$('code').textContent=r.code;$('dialog').showModal()}
+  await refresh()
+ }catch(e){notice(e.message)}finally{b.disabled=false}
+};
+$('#done').onclick=()=>$('dialog').close();
+$('dialog').onclose=()=>{$('code').textContent=''};
+$('#out').onclick=async()=>{try{await api('logout',{});auth('login')}catch(e){notice(e.message)}};
+api('session').then(r=>r.must_change?auth('first'):go(0)).catch(()=>auth('login'));
+let active=Date.now();
+for(const name of ['pointerdown','keydown','scroll'])document.addEventListener(name,()=>active=Date.now());
+setInterval(()=>{
+ if(view<0)return;
+ if(Date.now()-active>=900000){if($('dialog').open)$('dialog').close();$('#out').click();return}
+ if(!document.hidden&&[0,4].includes(view))refresh()
+},5000);
+</script></html>

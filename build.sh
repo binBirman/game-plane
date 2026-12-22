@@ -45,8 +45,8 @@ TYP_BIN="target/$TARGET/$PROFILE/take_your_position"
 [[ -f "$TYP_BIN"  ]] || { echo "Build failed: $TYP_BIN not found"  >&2; exit 1; }
 
 # 5. assemble dist
-DIST="dist/lobby-$VERSION"
-rm -rf "$DIST" "dist/lobby-$VERSION.tar.gz"
+DIST="dist/gameplane-$VERSION"
+rm -rf "$DIST" "dist/gameplane-$VERSION.tar.gz"
 mkdir -p "$DIST"
 cp "$LOBBY_BIN" "$DIST/lobby"
 cp "$GAME_BIN" "$DIST/tictactoe"
@@ -66,14 +66,14 @@ cp -r crates/lobby/static        "$DIST/static"
 chmod +x "$DIST/install.sh" "$DIST/uninstall.sh" "$DIST/upgrade.sh" "$DIST/lobby" "$DIST/tictactoe" "$DIST/take_your_position"
 
 # 6. tarball
-tar czf "dist/lobby-$VERSION.tar.gz" -C dist "lobby-$VERSION"
+tar czf "dist/gameplane-$VERSION.tar.gz" -C dist "gameplane-$VERSION"
 
 echo
 echo "==> Done"
 echo "    lobby  : $LOBBY_BIN ($(stat -c '%s bytes' "$LOBBY_BIN"))"
 echo "    game   : $GAME_BIN ($(stat -c '%s bytes' "$GAME_BIN"))"
 echo "    typ    : $TYP_BIN ($(stat -c '%s bytes' "$TYP_BIN"))"
-echo "    tarball: dist/lobby-$VERSION.tar.gz"
+echo "    tarball: dist/gameplane-$VERSION.tar.gz"
 echo
-echo "Next: scp dist/lobby-$VERSION.tar.gz user@server:"
-echo "      ssh user@server 'tar xzf lobby-$VERSION.tar.gz && cd lobby-$VERSION && sudo ./install.sh'"
+echo "Next: scp dist/gameplane-$VERSION.tar.gz user@server:"
+echo "      ssh user@server 'tar xzf gameplane-$VERSION.tar.gz && cd gameplane-$VERSION && sudo ./install.sh'"

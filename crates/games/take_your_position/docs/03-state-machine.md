@@ -183,17 +183,9 @@ committed_card 字段还额外带 `hidden: bool`：
 - 校验：长度 == 5 且不重复；只能 1 次（commit 后锁）
 - 由 `apply_posterior` 处理
 
-### 3.5 `restart_vote` — 5 轮后投票再来一局
+### 3.5 再来一局
 
-```json
-{"action": "restart_vote", "yes": true}
-{"action": "restart_vote", "yes": false}
-```
-
-- 只有当 `is_over`（5 轮结束）且全 `yes` 才真正重启
-- 由前端 `showGameOver` 弹窗触发
-
----
+五轮结束后先发送最终快照，再结束实例。玩家返回原房间，由房主重新开局。旧 restart_vote 动作已移除。
 
 ## 4. 错误响应
 

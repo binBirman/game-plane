@@ -56,7 +56,6 @@ pub struct PlayerState {
     /// Committed posterior prediction: `Some(vec)` with exactly 5 uids
     /// (best → worst) or `None` (skipped). Locked once set.
     pub posterior_prediction: Option<Vec<i64>>,
-    pub restart_yes: bool,
     /// Every card this player has played across all rounds.
     pub played_history: Vec<Card>,
     // ── per-player time budget ───────────────────────────────
@@ -89,7 +88,7 @@ impl StepTimers {
             }
             _ => (30, 60),
         };
-        Self { refresh_ms: a * 1000, reserve_ms: b * 1000 }
+        Self { refresh_ms: a.saturating_mul(1000), reserve_ms: b.saturating_mul(1000) }
     }
 }
 
@@ -115,9 +114,6 @@ pub struct GameState {
 
     /// Player time budget config (None = no time limit).
     pub timers: Option<StepTimers>,
-    /// uids that have successfully authenticated (login/reconnect) — used to
-    /// delay the first round until everyone is in.
-    pub joined: std::collections::HashSet<i64>,
     /// In-progress posterior prediction draft: `{ uid → rank (1..=n) }`.
     /// The frontend sends a dict (each entry pins a player to a rank) so the
     /// first player can assign any player to any rank in any order without
@@ -130,8 +126,6 @@ pub struct GameState {
 impl GameState {
     pub fn new(players: Vec<PlayerState>) -> Self {
         let start_player = players.first().map(|p| p.id).unwrap_or(0);
-        // joined starts empty — WaitingAll until every player authenticates.
-        let joined = std::collections::HashSet::new();
         Self {
             players,
             round: 0,
@@ -141,20 +135,8 @@ impl GameState {
             table: vec![],
             pending_events: Vec::new(),
             timers: None,
-            joined,
             posterior_draft: std::collections::BTreeMap::new(),
         }
-    }
-
-    /// Mark a player as authenticated. Returns true when the last player just
-    /// joined (transition to PriorPrediction + start timer).
-    pub fn mark_joined(&mut self, uid: i64) -> bool {
-        self.joined.insert(uid);
-        self.joined.len() == self.players.len()
-    }
-
-    pub fn all_joined(&self) -> bool {
-        self.joined.len() >= self.players.len()
     }
 
     /// Initialize each player's time pools from the timer config.
@@ -259,7 +241,7 @@ impl GameState {
 
     /// True if a player has run out of time (A + B both consumed → will proxy).
     pub fn out_of_time(&self, seat: usize) -> bool {
-        self.timers.is_some() && self.remaining_ms(seat) == 0
+        self.timers.is_some() && self.players[seat].thinking_since.is_some() && self.remaining_ms(seat) == 0
     }
 
     /// Hand out 5 cards per player: 2 small (A-7 ♥/♣/♦) + 2 big (8-K ♥/♣/♦) + 1 spade (A-K ♠).
@@ -295,16 +277,13 @@ impl GameState {
             p.has_predicted = false;
             p.committed_card = None;
             p.posterior_prediction = None;
-            p.restart_yes = false;
             p.played_history.clear();
         }
         self.table.clear();
         self.round = 0;
         self.start_player = self.players.first().map(|p| p.id).unwrap_or(0);
         self.current_player = Some(self.start_player);
-        // deal() is called both at initial construction (game should wait for
-        // everyone to join) and on restart (everyone is already present). So
-        // keep the current phase; callers decide WaitingAll vs PriorPrediction.
+        // The first turn starts only once everyone is connected.
     }
 
     /// Seat index of the next player who hasn't acted yet in the current phase.

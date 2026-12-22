@@ -10,6 +10,8 @@ mod event;
 mod logic;
 mod rules;
 mod state;
+#[cfg(test)]
+mod tests;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -27,5 +29,7 @@ async fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no init line"))?;
     let init: protocol::LobbyInit = serde_json::from_str(&init_line)?;
 
+    let unique: std::collections::HashSet<_> = init.players.iter().map(|p| p.uid).collect();
+    anyhow::ensure!(init.players.len() == 5 && unique.len() == 5, "TYP requires exactly five distinct players");
     game_sdk::run::<TakeYourPosition>(init).await
 }

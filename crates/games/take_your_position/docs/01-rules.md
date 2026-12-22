@@ -30,9 +30,9 @@ WaitingAll → PriorPrediction → Play → PosteriorPrediction → (score) → 
 ```
 
 ### 2.1 WaitingAll
-- 5 个玩家通过 WS `login`/`reconnect` 加入 `state.joined`
+- 5 个玩家同时通过 WS 鉴权并在线
 - 全部到齐之前，**不计时**（避免"一进去全放弃"）
-- 全部到齐 → `on_player_login` 触发：`phase = PriorPrediction`, `current_player = start_player`, `start_thinking()`
+- 全部到齐 → `players_ready` 触发：`phase = PriorPrediction`, `current_player = start_player`, `start_thinking()`
 
 ### 2.2 PriorPrediction（先验预测）
 - **轮流**（不是同时）：`current_player` 依次轮到每位玩家
@@ -96,7 +96,7 @@ match self.rank.cmp(&other.rank) {
 - K > 除 A 外的所有牌（同 K 比花色）
 - 其余按 rank
 
-**A 全打 / K 全打不可能**（5 张牌都 A 或都 K 一手完全不可能），故 `finish_round` 用 `assert!(matches!(accurate, 5 | 3 | 2 | 1 | 0))` 兜底。
+两个完整排名若有四个位置相同，剩余位置也必然相同，因此不可能恰好猜中四个位置。
 
 ---
 
@@ -108,7 +108,7 @@ match self.rank.cmp(&other.rank) {
 |---|---|---|
 | **排序分** `rank_score` | 真实名次第 1/2/3/4/5 → +2/+1/0/-1/-2 | -2 ~ +2 |
 | **先验分** `prediction_score` | 每人猜自己名次：猜对 +2，猜错 -2，跳过 0 | -2 ~ +2 |
-| **后验分** `posterior_score` | 首位玩家按完整排名逐位对比，统计 `accurate`（猜对位数）：`5→+2, 3→0, 2→-1, 1→-2, 0→-2`（4 不可能） | -2 ~ +2 |
+| **后验分** `posterior_score` | 首位玩家按完整排名逐位对比，统计 `accurate`（猜对位数）：`5→+2, 3→+1, 2→0, 1→-1, 0→-2，跳过 0`（4 不可能） | -2 ~ +2 |
 
 **总分** = 三项之和（`finish_round` 里累加到 `state.players[seat].score`）。
 
@@ -149,7 +149,7 @@ match self.rank.cmp(&other.rank) {
 - 房主点「开始」→ 后端 `POST /api/rooms/:id/start` → 后端 spawn game 进程 → 客户端跳到 `#game/<instance_id>`
 - 5 个浏览器 WS 连上 `/ws/<instance_id>` → 发 `login` → 收 `login_ok` + `snapshot`
 - 5 人齐 → `WaitingAll → PriorPrediction` → 5 个座位面板按 `current_player` 轮流高亮
-- 每轮结束 → 收 `pending_events` 含 `RoundResult` → 前后端用 `revealActiveAt` 排队 3 秒再弹 `showRoundSummary`（详见 04-ui §6）
+- 每轮结束 → 收 `pending_events` 含 `RoundResult` → 后验未跳过时先展示 3 秒预测再弹 `showRoundSummary`（详见 04-ui §6）
 - 5 轮完 → `End` → 弹最终排名（按总分倒序）
 
 ---
@@ -177,6 +177,7 @@ variants = []
 | `30+60` | 30s | 60s |
 | `40+120` | 40s | 120s |
 | `60+180` | 60s | 180s |
-| `300+0` | 300s | 0（不限时） |
+| `300+0` | 300s | 0（无备用） |
+| `unlimited` | 不限时 | 不消耗 |
 
-任意 `N+M` 后端都接受，0 表示对应池不限时。
+A+B 中 A 必须大于 0。B 为 0 表示没有备用时间。

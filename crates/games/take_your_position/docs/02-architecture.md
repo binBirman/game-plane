@@ -121,7 +121,7 @@ main.rs
 | `TakeYourPosition::handle_action(uid, action)` | 210 | 解析 `action.action` 字段 → 调用 `rules.rs` 校验 → 调 `state.settle_action` → `advance_phase` → 应用事件 |
 | `TakeYourPosition::advance_phase(events)` | 436 | 阶段机：移动 current_player / 触发阶段切换 / 产生 `PhaseChanged` |
 | `TakeYourPosition::tick()` | 298 | 每 1s：超时自动代理（predict 跳过 / play_card 0 / posterior 跳过）|
-| `TakeYourPosition::on_player_login(uid)` | (中间) | 全部 join 完切到 `PriorPrediction` |
+| `TakeYourPosition::players_ready(online)` | (中间) | 全部 join 完切到 `PriorPrediction` |
 | `TakeYourPosition::is_over()` | (中间) | `phase == End` |
 | `TakeYourPosition::phase()` | (中间) | 返回 `PhaseInfo`（SDK 用）|
 

@@ -319,7 +319,7 @@ Auth: Bearer <token>
 | running | 游戏开局 | event | ts |
 | finished | 游戏结束 | event | result, ts |
 | shutdown | 准备退出 | event | ts |
-| heartbeat | 每 5s | event | ts |
+| heartbeat | 每 5s | event | ts、occupied（有已认证连接时为 true，旧进程缺省 false） |
 
 #### 2.2.3 Lobby → Game 命令（stdin）
 
@@ -451,6 +451,7 @@ Client ──ws──► Lobby (:8192, 0.0.0.0) ──tcp/ws──► Game (:410
 | ROOM_FULL | 409 | 房间已满 |
 | ALREADY_IN_ROOM | 409 | 已在房间内 |
 | NOT_IN_ROOM | 403 | 不在房间内 |
+| ADMIN_DENIED | 403 | 管理来源、访问范围或首次改密限制 |
 | NOT_HOST | 403 | 仅房主可执行此操作 |
 | ROOM_NOT_WAITING | 409 | 房间不在 Waiting/Finished 状态 |
 | NOT_ENOUGH_PLAYERS | 409 | 不满足开始条件（人数不足） |
@@ -503,3 +504,12 @@ WS 失败：
 - 错误码先于新功能定义：新接口必须复用 §3 已有编码，确需新增时追加到对应分组并登记 HTTP 状态。
 - WS `ticket` 字段必填；Game 校验失败统一返回 `error:INVALID_SESSION`。
 - `ws_url` 必含 `instance_id`；客户端无须感知 Game 实际端口。
+## 0.6 管理接口
+
+/admin/ 与 /api/admin/* 共用来源限制。POST 请求要求同源 Origin 和 X-Gameplane-Admin: 1，独立 HttpOnly、SameSite=Strict 会话，HTTPS 下加 Secure。POST login 使用 username、password。GET session 查询 must_change。POST password 提交 current、password、confirm。首次改密前仅允许查询会话、改密和 POST logout。改密后重新登录。GET overview 返回管理视图，POST action 提交 action 和 id（游戏启停使用 game）。操作为 ban、unban、kick、issue、approve、reject、stop、destroy、enable、disable。停止实例释放资源并将房间退回 Waiting，解散房间进入 Destroyed。
+
+玩家 POST /api/account/password 使用 Bearer 和 current、password、confirm。POST /api/password/requests 提交 username，统一返回成功。申请状态 pending → rejected 或 issued，issued → used、expired 或 locked。POST /api/password/confirm 提交 username、code、password、confirm。改密及重置均撤销全部玩家会话。错误沿用 INVALID_CREDENTIALS、INVALID_PARAMS、WEAK_PASSWORD、RATE_LIMITED。
+
+### 0.6 对局计时
+
+timer_preset 可取 unlimited 或 A+B，A 为每次行动秒数，B 为全局备用秒数。300+0 表示每次 300 秒、无备用。不限时快照 times 为空数组。仍有已认证连接时不按无操作时长销毁对局，所有玩家离线后保留超时回收。终局快照先写出再报告 finished，重开由房主从房间启动新实例。

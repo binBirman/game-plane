@@ -55,6 +55,12 @@ impl GameState {
             return Err(RuleError::WrongPhase { expected: "prior_prediction", got: self.phase.name() });
         }
         let seat = self.seat_of(uid).ok_or(RuleError::Unknown)?;
+        if self.current_player != Some(seat) {
+            return Err(RuleError::NotYourTurn {
+                expected: self.current_player.and_then(|s| self.uid_of_seat(s)).unwrap_or(0),
+                got: uid,
+            });
+        }
         // Lock: cannot change once prediction is committed (rank or skip).
         if self.players[seat].has_predicted {
             return Err(RuleError::AlreadyActed);
@@ -415,7 +421,6 @@ pub fn build_players(uid_in_order: &[i64]) -> Vec<PlayerState> {
             has_predicted: false,
             committed_card: None,
             posterior_prediction: None,
-            restart_yes: false,
             played_history: vec![],
             time_a_ms: 0,
             time_b_ms: 0,

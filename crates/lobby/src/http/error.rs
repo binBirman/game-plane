@@ -5,6 +5,8 @@ use serde_json::json;
 
 #[derive(thiserror::Error, Debug)]
 pub enum ApiError {
+    #[error("admin access denied")]
+    AdminDenied,
     #[error("invalid params: {0}")]
     InvalidParams(String),
     #[error("username taken")]
@@ -50,6 +52,7 @@ pub enum ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
+            ApiError::AdminDenied => (StatusCode::FORBIDDEN, "ADMIN_DENIED"),
             ApiError::InvalidParams(_) => (StatusCode::BAD_REQUEST, "INVALID_PARAMS"),
             ApiError::UsernameTaken => (StatusCode::CONFLICT, "USERNAME_TAKEN"),
             ApiError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS"),

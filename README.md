@@ -188,7 +188,7 @@ variants = []
 # 编辑
 nano packaging/lobby.env.example
 
-# 打包时会被复制成 dist/lobby-<ver>/lobby.env.example
+# 打包时会被复制成 dist/gameplane-<ver>/lobby.env.example
 bash build.sh
 
 # 上线时 install.sh 会把它装到 /etc/lobby/lobby.env
@@ -248,7 +248,7 @@ bash build.sh
 #   apk add musl-dev gcc                   # Alpine
 #   cargo build --release --target x86_64-unknown-linux-musl
 #
-# 产物：dist/lobby-<ver>.tar.gz，含 lobby / tictactoe / install.sh / uninstall.sh /
+# 产物：dist/gameplane-<ver>.tar.gz，含 lobby / tictactoe / install.sh / uninstall.sh /
 #       lobby.service / lobby.env.example / games.toml / nginx.conf.example / RUNBOOK.md / static/
 ```
 
@@ -274,9 +274,9 @@ docker run -d --name lobby \
 
 ```bash
 mkdir -p /opt/lobby /var/lib/lobby /var/log/lobby /etc/lobby
-cp dist/lobby-0.1.0/{lobby,tictactoe} /usr/local/bin/
-cp dist/lobby-0.1.0/games.toml /etc/lobby/
-cp dist/lobby-0.1.0/lobby.env.example /etc/lobby/lobby.env
+cp dist/gameplane-0.6.0/{lobby,tictactoe} /usr/local/bin/
+cp dist/gameplane-0.6.0/games.toml /etc/lobby/
+cp dist/gameplane-0.6.0/lobby.env.example /etc/lobby/lobby.env
 # 编辑 /etc/lobby/lobby.env 把 LOBBY_PUBLIC_HOST 改成对外域名
 nohup /usr/local/bin/lobby &
 ```
@@ -294,7 +294,7 @@ sudo systemctl status lobby
 
 ```bash
 sudo apt install nginx certbot python3-certbot-nginx
-sudo cp dist/lobby-0.1.0/nginx.conf.example /etc/nginx/sites-available/lobby
+sudo cp dist/gameplane-0.6.0/nginx.conf.example /etc/nginx/sites-available/lobby
 sudo ln -s /etc/nginx/sites-available/lobby /etc/nginx/sites-enabled/lobby
 # 编辑 server_name lobby.example.com
 sudo nginx -t && sudo systemctl reload nginx

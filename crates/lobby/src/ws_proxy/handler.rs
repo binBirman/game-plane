@@ -22,7 +22,12 @@ pub async fn ws_handler(
         None => return ApiError::InstanceNotFound.into_response(),
     };
 
-    ws.on_upgrade(move |socket| bridge(socket, instance_id, port))
+    ws.on_upgrade(move |socket| async move {
+        use std::sync::atomic::Ordering::Relaxed;
+        state.admin.connections.fetch_add(1, Relaxed);
+        bridge(socket, instance_id, port).await;
+        state.admin.connections.fetch_sub(1, Relaxed);
+    })
 }
 
 async fn bridge(client_ws: WebSocket, instance_id: i64, game_port: u16) {

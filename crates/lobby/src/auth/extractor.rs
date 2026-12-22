@@ -37,7 +37,7 @@ impl FromRequestParts<Arc<crate::state::AppState>> for CurrentUser {
         let row: Option<(i64, String, String)> = sqlx::query_as(
             "SELECT u.id, u.username, u.nickname
              FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')",
+             WHERE s.token = ? AND u.id NOT IN (SELECT uid FROM bans) AND datetime(s.expires_at) > datetime('now')",
         )
         .bind(token)
         .fetch_optional(&state.db)

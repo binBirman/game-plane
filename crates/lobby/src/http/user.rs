@@ -128,7 +128,7 @@ pub async fn login(
         }
 
         let row: Option<(i64, String)> =
-            sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
+            sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ? AND id NOT IN (SELECT uid FROM bans)")
                 .bind(&req.username)
                 .fetch_optional(&state.db)
                 .await
@@ -154,14 +154,17 @@ pub async fn login(
             ApiError::Internal(e)
         })?;
 
-        sqlx::query("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)")
+        let created = sqlx::query("INSERT INTO sessions (token, user_id, expires_at)
+            SELECT ?, id, ? FROM users WHERE id=? AND password_hash=? AND id NOT IN (SELECT uid FROM bans)")
             .bind(&token)
-            .bind(uid)
             .bind(&expires)
+            .bind(uid)
+            .bind(&hash)
             .execute(&state.db)
             .await
             .map_err(|e| ApiError::Internal(anyhow::Error::from(e)))?;
 
+        if created.rows_affected() != 1 { return Err(ApiError::InvalidCredentials); }
         tracing::info!(uid, "login ok");
         Ok(Json(LoginResp { uid, token }))
     }

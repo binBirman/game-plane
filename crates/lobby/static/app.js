@@ -62,6 +62,7 @@
     // Filled on lobby page mount; read on room page render.
     // icon is a token rendered via CSS — NOT an emoji. See docs/frontend-design.md §3.
     const GAME_META = {
+        take_your_position: { icon: "cards", name: "TYP · Take Your Position", description: "五人预测牌局" },
         tictactoe: { icon: "tic-tac-toe", name: "井字棋", description: "3×3 棋盘，两位玩家轮流落子，先三连一线者胜。" },
     };
     function gameMeta(type) {
@@ -254,13 +255,16 @@
         $("#topbar").classList.add("hidden");
         const app = $("#app");
         app.innerHTML = "";
-        app.appendChild(el("h1", {}, "大厅"));
-        app.appendChild(el("p", { class: "subtitle" }, "登录账号或注册新账号。"));
+        const cover = el("section", {class:"cover"}, [
+            el("b", {class:"brand"}, "◈ GamePlane"),
+            el("h1", {}, "好友到齐，开局。"),
+            el("div", {class:"art take_your_position", "aria-hidden":"true"}),
+        ]);
         const tabs = el("nav", { class: "tabs" }, [
             el("button", { id: "tab-login", class: "active", onclick: () => showTab("login") }, "登录"),
             el("button", { id: "tab-register", onclick: () => showTab("register") }, "注册"),
         ]);
-        app.appendChild(tabs);
+
 
         const loginForm = el("form", { class: "card", id: "form-login", novalidate: true, onsubmit: handleLogin }, [
             fieldGroup("用户名", el("input", { name: "username", required: true, autocomplete: "username" })),
@@ -274,8 +278,67 @@
             fieldGroup("昵称", el("input", { name: "nickname", required: true })),
             el("button", { class: "primary", type: "submit" }, "创建账号"),
         ]);
-        app.appendChild(loginForm);
-        app.appendChild(registerForm);
+        loginForm.append(el("button",{type:"button",onclick:()=>passwordDialog("request")},"忘记密码"),
+            el("button",{type:"button",onclick:()=>passwordDialog("confirm")},"已有重置码"));
+        app.appendChild(el("div", {class:"auth-shell"}, [
+            cover, el("section", {class:"auth-pane"}, [tabs, loginForm, registerForm])
+        ]));
+    }
+
+    function showRules() {
+        const type = $("#game-type")?.value || state.roomCache.get(state.currentRoomId)?.game_type || currentGameType();
+        const dialog = el("dialog", {class:"account-dialog"});
+        const content = el("div", {class:"card"});
+        if (type === "take_your_position") {
+            content.append(el("h2", {}, "TYP · 游戏规则"));
+            for (const [title,text] of [
+                ["目标与发牌","5 人打 5 轮，总分最高者获胜。每人 5 张牌：2 张 A–7、2 张 8–K（均非黑桃），另加 1 张黑桃。五人到齐后开始，每轮首位逆时针轮换。"],
+                ["每轮流程","从首位开始轮流预测自己的本轮名次，也可放弃。然后所有人同时暗出 1 张牌。首位玩家在翻牌前预测全员从大到小的完整顺序，或跳过。提交后不可修改。"],
+                ["比大小","通常 K 最大，A 最小。本轮同时出现 A 和 K 时，A 最大、K 次之。同点数按 ♠ 黑桃 > ♥ 红桃 > ♣ 梅花 > ♦ 方块。"],
+                ["计分","第 1 至 5 名依次得 +2、+1、0、−1、−2 分。先验猜对 +2，猜错 −2，放弃 0。首位后验猜中 5、3、2、1、0 个位置依次得 +2、+1、0、−1、−2 分，跳过 0。"],
+                ["例子","首位玩家拿到第 2 名，先验猜对，后验猜中 3 个位置，共得 1 + 2 + 1 = 4 分。"],
+                ["计时","A+B 表示每次行动有 A 秒，超出部分消耗个人整局备用时间 B。300+0 每次 300 秒，无备用。超时自动放弃预测或出手牌第一张。不限时不会自动行动。查看规则不会暂停计时。"]
+            ]) content.append(el("strong",{},title),el("p",{},text));
+        } else {
+            content.append(el("h2",{},"井字棋 · 游戏规则"),el("p",{},"两人轮流在 3×3 棋盘的空格落子。横、竖或斜线率先连成三子者胜。棋盘填满仍未分胜负则平局。"));
+        }
+        content.append(el("button",{type:"button",onclick:()=>dialog.close()},"关闭"));
+        dialog.append(content);
+        dialog.onclose=()=>dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+    }
+
+    function passwordDialog(mode) {
+        const dialog = el("dialog", { class: "account-dialog" });
+        const form = el("form", { class: "card" });
+        const title = {request:"申请密码重置",confirm:"使用重置码",change:"修改密码"};
+        form.append(el("h2", {}, title[mode]));
+        if (mode !== "change") form.append(fieldGroup("用户名", el("input", {name:"username", required:true})));
+        if (mode === "confirm") form.append(fieldGroup("重置码", el("input", {name:"code", required:true, autocomplete:"off"})));
+        if (mode === "change") form.append(fieldGroup("原密码", passwordInput("current","current-password")));
+        if (mode !== "request") {
+            form.append(fieldGroup("新密码", passwordInput("password","new-password"),"至少 8 位"));
+            form.append(fieldGroup("确认密码", passwordInput("confirm","new-password")));
+        }
+        const message = el("p", {role:"status"}, mode==="request"?"提交后请联系管理员核实身份，获取一次性重置码。":"修改成功后所有设备需要重新登录。");
+        const submit = el("button",{type:"submit",class:"primary"},"提交");
+        form.append(message, submit, el("button",{type:"button",onclick:()=>dialog.close()},"关闭"));
+        form.onsubmit = async e=>{
+            e.preventDefault();
+            submit.disabled=true;
+            try {
+                const paths={request:"/api/password/requests",confirm:"/api/password/confirm",change:"/api/account/password"};
+                await api(paths[mode],Object.fromEntries(new FormData(form)));
+                form.reset();
+                message.textContent=mode==="request"?"如账号存在，请联系管理员获取重置码。":"密码已更新，请重新登录。";
+                if(mode==="change") await logout();
+            } catch(err) {message.textContent=err.message;submit.disabled=false}
+        };
+        dialog.append(form);
+        dialog.onclose=()=>dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
     }
 
     function fieldGroup(label, inputOrWrap, hint) {
@@ -450,8 +513,8 @@
         $("#user-info").textContent = `${state.nickname} (#${state.uid})`;
         const app = $("#app");
         app.innerHTML = "";
-        app.appendChild(el("h1", {}, "房间"));
-        app.appendChild(el("p", { class: "subtitle" }, "创建或加入一个房间开始游戏。"));
+        app.appendChild(el("h1", {}, "游戏大厅"));
+        app.appendChild(el("p", { class: "subtitle" }, "选择游戏创建房间，或加入下方的房间。"));
 
         // Refresh game registry for the lobby dropdown.
         try {
@@ -463,15 +526,21 @@
         const gameOptions = Array.from(state.knownGames.values()).map(g =>
             el("option", { value: g.type }, `${g.icon || ""} ${g.name || g.type}`)
         );
-        if (gameOptions.length === 0) gameOptions.push(el("option", { value: "tictactoe" }, "井字棋"));
-
-        const createCard = el("div", { class: "card" }, [
-            el("h2", { style: "margin:0;font-size:15px;color:var(--muted)" }, "创建房间"),
-            el("div", { class: "row" }, [
-                el("select", { id: "game-type", onchange: onGameTypeChange }, gameOptions),
-                el("div", { class: "spacer" }),
-                el("button", { class: "primary", onclick: createRoom }, "创建"),
-            ]),
+        const picker = el("select", { id:"game-type", hidden:true, onchange:onGameTypeChange }, gameOptions);
+        const choices = gameOptions.map(option => {
+            const type = option.value;
+            const detail = {tictactoe:"2 人 · 连成一线", take_your_position:"5 人 · 排名预测"}[type];
+            return el("button", {class:"choice", onclick:() => {
+                picker.value = type;
+                onGameTypeChange();
+            }}, [
+                el("strong", {}, gameMeta(type).name),
+                el("small", {}, detail || gameMeta(type).description || ""),
+                el("span", {class:"art " + type, "aria-hidden":"true"}),
+            ]);
+        });
+        const createCard = el("div", { class: "card creator" }, [
+            picker, el("div", {class:"choices"}, choices),
             // Step-limit selection (only for TYP games).
             el("div", { id: "timer-row", class: "row hidden", style: "margin-top:10px" }, [
                 el("label", { style: "margin-right:8px" }, "限时"),
@@ -479,14 +548,18 @@
                     el("option", { value: "30+60" }, "快速（ 30+60 s ）"),
                     el("option", { value: "40+120", selected: true }, "标准（ 40+120 s ）"),
                     el("option", { value: "60+180" }, "宽松（ 60+180 s ）"),
-                    el("option", { value: "300+0" }, "超长（ 300+0 s ）"),
+                    el("option", { value: "300+0" }, "每次 300 秒，无备用"),
+                    el("option", { value: "unlimited" }, "不限时"),
                 ]),
             ]),
         ]);
+        createCard.appendChild(el("button", {class:"primary", disabled:!choices.length, onclick:createRoom},
+            choices.length ? "＋ 创建房间" : "暂无可用游戏"));
         app.appendChild(createCard);
 
         function onGameTypeChange() {
             const v = $("#game-type").value;
+            choices.forEach((btn,i) => btn.setAttribute("aria-pressed", String(i === picker.selectedIndex)));
             $("#timer-row").classList.toggle("hidden", v !== "take_your_position");
         }
         onGameTypeChange();  // reflect initial value (TYP → show timer row)
@@ -812,6 +885,7 @@
             el("span", {}, "房主 UID: " + r.host_uid),
             " · ",
             el("span", {}, "游戏类型: " + r.game_type),
+            r.timer_preset ? el("span", {}, r.timer_preset === "unlimited" ? " · 不限时" : " · 计时 " + r.timer_preset + " 秒") : null,
             r.variant ? " · " : "",
             r.variant ? el("span", {}, "variant: " + r.variant) : null,
         ]);
@@ -1009,7 +1083,7 @@
     let pendingPosteriorRanks = {};       // uid → 1..5 in-progress posterior assignment
     let typSnapshot = null;              // last snapshot for re-rendering from event handlers
     let shownRounds = new Set();          // round numbers already shown a summary banner for
-    let shownPosteriorReveals = new Set();// rounds whose committed posterior we've already shown the reveal for
+
     let pendingGameOver = false;          // set when the 5th round ends; showGameOverForCard
                                           // fires after the user closes the round-5 summary
     // (round, uid) pairs whose first-time-commit "flash" highlight has already
@@ -1017,10 +1091,7 @@
     // yellow for 3 seconds so the user actually notices the rank changing
     // from "—" / "(待编辑)" to "第 N 名" / "未预测".
     let shownPosteriorFlash = new Set();
-    // Posterior reveal scheduling: when a reveal pops, RoundResult events
-    // that arrive during the 3-second window are queued and shown after.
-    let revealActiveAt = 0;
-    const roundSummaryQueue = [];
+
 
     function currentGameType() {
         // Persisted hint survives page refresh on #game/<id> — see lastGameType
@@ -1042,7 +1113,7 @@
         $("#user-info").textContent = `${state.nickname} (#${state.uid})`;
         const app = $("#app");
         app.innerHTML = "";
-        app.appendChild(el("h1", {}, "游戏"));
+        app.appendChild(el("h1", {}, gameMeta(currentGameType()).name));
         app.appendChild(el("div", { class: "subtitle", id: "game-status" }, "连接中..."));
 
         const gt = currentGameType();
@@ -1069,7 +1140,7 @@
         app.appendChild(board);
 
         const log = el("div", { class: "event-log", id: "game-log", style: "margin-top:16px" }, "");
-        app.appendChild(log);
+        app.appendChild(el("details", {}, [el("summary", {}, "对局日志"), log]));
 
         const wsHost = location.host;
         const url = `${location.protocol === "https:" ? "wss" : "ws"}://${wsHost}/ws/${instanceId}`;
@@ -1091,11 +1162,12 @@
         app.appendChild(stage);
         app.appendChild(el("div", { class: "card-actions", id: "card-actions" }, ""));
         app.appendChild(el("div", { class: "hand", id: "card-hand" }, ""));
-        app.appendChild(el("div", { class: "event-log", id: "game-log", style: "margin-top:16px" }, ""));
+        app.appendChild(el("details", {}, [el("summary", {}, "对局日志"),
+            el("div", {class:"event-log", id:"game-log"})]));
 
         // Reset ALL per-game state before the new instance's first snapshot
         // arrives. Without this, a second TYP in the same room inherits
-        // stale values from the first: shownRounds / shownPosteriorReveals
+        // stale values from the first: shownRounds
         // would dedupe-skip the new round-0 summary, boardState / typSnapshot
         // could still carry the previous game's pending_events, the
         // 1-second countdown timer could keep ticking on stale data, and
@@ -1108,10 +1180,7 @@
         pendingPredictRank = undefined;
         pendingPosteriorRanks = {};
         shownRounds = new Set();
-        shownPosteriorReveals = new Set();
         shownPosteriorFlash = new Set();
-        revealActiveAt = 0;
-        roundSummaryQueue.length = 0;
         pendingGameOver = false;
         if (typCountdownTimer) {
             clearInterval(typCountdownTimer);
@@ -1241,51 +1310,19 @@
             pendingGameOver = true;
         }
 
-        // Set the reveal-before-round-summary gate BEFORE the events loop runs.
-        // The trigger can't be `s.phase === "posterior_prediction"` because
-        // the backend's action handler transitions to PriorPrediction **in
-        // the same snapshot** that carries the posterior commitment (see
-        // logic.rs advance_phase on commit). So by the time the snapshot
-        // reaches the client, `s.phase` is already "prior_prediction" and
-        // the RoundResult event is sitting in `pending_events` waiting to
-        // fire. We anchor on the posterior commitment itself.
-        //
-        // The committed entry is on the FIRST player's (uid, list, bool)
-        // tuple — only theirs has `committed = true`. We can't use
-        // `s.start_player` to find it because `advance_phase` already
-        // rotated `start_player` to the next round (so the committed tuple
-        // belongs to the previous round's start_player, not the current
-        // snapshot's). Match on the bool flag instead.
-        if (Array.isArray(s.posterior)) {
-            const postEntry = s.posterior.find(([, , committed]) => committed);
-            if (postEntry) {
-                if (!shownPosteriorReveals.has(s.round)) {
-                    shownPosteriorReveals.add(s.round);
-                    revealActiveAt = Date.now() + 3000;
-                }
-            }
+        // RoundResult survives the phase change. Never replay earlier rounds on reconnect.
+        const result = (s.pending_events || []).find(ev => ev.kind === "RoundResult" && ev.round === s.round - 1);
+        if (result && !shownRounds.has(result.round)) {
+            shownRounds.add(result.round);
+            const socket = gameWs;
+            if (result.posterior_prediction.length) {
+                showPosteriorReveal(result.posterior_prediction);
+                setTimeout(() => {
+                    if (gameWs === socket && typSnapshot?.round === s.round && location.hash.startsWith("#game/"))
+                        showRoundSummary(result);
+                }, 3000);
+            } else showRoundSummary(result);
         }
-
-        const events = s.pending_events || [];
-        events.forEach(ev => {
-            gameLog("· " + JSON.stringify(ev));
-            if (ev && ev.kind === "RoundResult") {
-                // Show the banner once per round — pending_events repeats across
-                // snapshots, so dedupe by round number. If a posterior reveal
-                // is currently on screen, delay this banner by enough ms to
-                // let the reveal finish first (the user sees "后验排名" for
-                // 3 s, then the round result page).
-                if (!shownRounds.has(ev.round)) {
-                    shownRounds.add(ev.round);
-                    const delay = Math.max(0, revealActiveAt - Date.now());
-                    if (delay > 0) {
-                        setTimeout(() => showRoundSummary(ev), delay);
-                    } else {
-                        showRoundSummary(ev);
-                    }
-                }
-            }
-        });
     }
 
     // Live countdown: track the last snapshot's wall-clock time so we can
@@ -1299,7 +1336,7 @@
         // must NOT reset it — otherwise `Date.now() - typSnapshotAt` is always
         // ~0 ms when buildTimeEl runs, so the time displays never tick down.
         typSnapshotAt = Date.now();
-        if (typCountdownTimer) return;
+        if (!s.times?.length || typCountdownTimer) return;
         typCountdownTimer = setInterval(() => {
             if (!typSnapshot) return;
             if (typSnapshot.phase === "ended" || typSnapshot.phase === "waiting_all") {
@@ -1363,7 +1400,7 @@
     //   B_rem = max(0, remaining - A_rem)
     function buildTimeEl(s, uid) {
         const t = (s.times || []).find(([u]) => u === uid);
-        if (!t) return null;
+        if (!t) return el("div", {class:"seat-time"}, "不限时");
         let [, aFull, bFull, remInit] = t;
         const inPhase = s.phase === "prior_prediction" || s.phase === "play" || s.phase === "posterior_prediction";
         let aRem, bRem;
@@ -1590,7 +1627,6 @@
                     next[forUid] = r;
                 }
                 sendCardAction({ action: "draft_posterior", assignments: next });
-                renderCardBoard(typSnapshot);
             });
             row.appendChild(btn);
         }
@@ -1696,7 +1732,7 @@
         if (!handEl) return;
         handEl.innerHTML = "";
         if (!s.hand) return;
-        const canPlay = s.phase === "play" && !s.is_over;
+        const canPlay = s.phase === "play" && !s.is_over && !s.committed.some(([uid,c])=>uid===myUid && c);
         s.hand.forEach((c, idx) => {
             // Clicking selects the card (no immediate send); a confirm button in
             // the action panel then submits play_card. Selected card is raised.
@@ -1725,7 +1761,7 @@
         actionsEl.innerHTML = "";
 
         if (s.is_over || s.phase === "ended") {
-            actionsEl.appendChild(buildRestartVotePanel(s));
+            actionsEl.appendChild(el("span", { class: "subtitle" }, "本局已结束，返回房间后可由房主重新开局。"));
             return;
         }
         if (s.phase === "prior_prediction") {
@@ -1743,7 +1779,7 @@
                 el("span", { class: "subtitle" },
                     `出牌阶段 — ${committed}/5 已提交`),
             ]);
-            if (committed < (s.players || []).length) {
+            if (!s.committed.some(([uid,c])=>uid===myUid && c)) {
                 // Confirm button: enabled once a hand card is selected.
                 const sel = cardSelectedIndex >= 0 ? cardSelectedIndex : null;
                 const confirm = el("button", { class: "primary confirm", disabled: sel === null },
@@ -1776,7 +1812,7 @@
         const myCommitted = myEntry && myEntry[2];
 
         if (myCommitted) {
-            group.appendChild(el("span", { style: "color:#4ade80;font-weight:700" },
+            group.appendChild(el("span", { style: "color:var(--ok);font-weight:700" },
                 myEntry[1] !== null
                     ? `已预测第 ${myEntry[1]} 名（不可更改）`
                     : "已放弃预测（不可更改）"));
@@ -1818,7 +1854,7 @@
         const myEntry = (s.posterior || []).find(([u]) => u === myUid);
         const myCommitted = myEntry && myEntry[1] !== undefined && myEntry[2];
         if (myCommitted) {
-            group.appendChild(el("span", { style: "color:#facc15;font-weight:700" }, "已提交"));
+            group.appendChild(el("span", { style: "color:var(--warn);font-weight:700" }, "已提交"));
             return group;
         }
 
@@ -1878,18 +1914,6 @@
         ]);
         document.body.appendChild(overlay);
         setTimeout(() => overlay.remove(), 3000);
-    }
-
-    function buildRestartVotePanel(s) {
-        const group = el("div", { class: "group" }, [
-            el("label", {}, "再来一局？"),
-        ]);
-        const yes = el("button", { class: "primary" }, "同意");
-        yes.addEventListener("click", () => sendCardAction({ action: "restart_vote", yes: true }));
-        const no = el("button", {}, "否决");
-        no.addEventListener("click", () => sendCardAction({ action: "restart_vote", yes: false }));
-        group.appendChild(yes); group.appendChild(no);
-        return group;
     }
 
     function sendCardAction(actionObj) {
@@ -1969,8 +1993,9 @@
         // If this is the round-5 summary (game over pending), reveal the final
         // scores AFTER the user has had a chance to read the round result.
         const finishIfPending = () => {
-            if (wrap.parentNode) wrap.remove();
-            if (pendingGameOver) {
+            if (!wrap.isConnected) return;
+            wrap.remove();
+            if (pendingGameOver && ev.round === 4) {
                 pendingGameOver = false;
                 if (typSnapshot) showGameOverForCard(typSnapshot);
             }
@@ -2042,6 +2067,7 @@
                 finalBoard.appendChild(row);
             });
         }
+        $("#game-over-again")?.classList.add("hidden");
         modal.classList.remove("hidden");
         const roomId = state.currentRoomId;
         if (roomId && !gameOverNavTimer) {
@@ -2081,15 +2107,18 @@
             }
         };
         gameWs.onmessage = (ev) => {
+            if (gameWs !== socket) return;
             let msg; try { msg = JSON.parse(ev.data); } catch { gameLog("RAW: " + ev.data); return; }
             handleGameMessage(msg);
         };
         gameWs.onerror = (e) => {
+            if (gameWs !== socket || !$("#game-status")) return;
             $("#game-status").textContent = "连接错误";
             $("#game-status").className = "subtitle status-bar error";
             gameLog("错误: " + e);
         };
         gameWs.onclose = () => {
+            if (gameWs !== socket || !$("#game-status") || boardState?.is_over) return;
             $("#game-status").textContent = "已断开";
             $("#game-status").className = "subtitle status-bar";
             gameLog("已断开");
@@ -2278,6 +2307,11 @@
         // stale entry from a previous game (e.g. take_your_position) from
         // hijacking the router when the user navigates elsewhere.
         if (m[1] !== "game") {
+            if (gameWs) { gameWs.close(); gameWs = null; }
+            if (typCountdownTimer) { clearInterval(typCountdownTimer); typCountdownTimer = null; }
+            $("#round-summary-banner")?.remove();
+            $(".posterior-reveal-overlay")?.remove();
+            $("#game-over-modal")?.classList.add("hidden");
             state.lastGameType = "";
             localStorage.removeItem("lobby_last_game_type");
         }
@@ -2297,6 +2331,8 @@
 
     window.addEventListener("hashchange", render);
     document.addEventListener("DOMContentLoaded", () => {
+        $("#game-rules").onclick=e=>{e.preventDefault(); showRules()};
+        $("#change-password").onclick=e=>{e.preventDefault(); passwordDialog("change")};
         $("#logout").addEventListener("click", (e) => { e.preventDefault(); logout(); });
         // Modal buttons: route back to the room we came from (not #lobby), so
         // a multi-game room stays alive between rounds. If we got here without
